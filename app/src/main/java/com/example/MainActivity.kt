@@ -40,7 +40,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.data.configureAppCheck
 import com.example.ui.GuruTaiViewModel
 import com.example.ui.components.EyeCareBreakDialog
 import com.example.ui.screens.ClassroomScreen
@@ -66,10 +65,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Required Firebase App Check initialization with launch intent BEFORE UI/ViewModels
-        configureAppCheck(this, intent)
-
-        // STEP 2: Full edge-to-edge display
+        // Full edge-to-edge display
         enableEdgeToEdge()
 
         setContent {

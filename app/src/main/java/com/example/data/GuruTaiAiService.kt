@@ -1,41 +1,42 @@
 package com.example.data
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.AspectRatio
-import com.google.firebase.ai.type.ImageConfig
-import com.google.firebase.ai.type.ImagePart
-import com.google.firebase.ai.type.ImageSize
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ResponseModality
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
+import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "GuruTaiAiService"
-private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val IMAGE_MODEL = "gemini-nano-banana-2.1"
+private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+private const val PRIMARY_MODEL = "gemini-2.5-flash"
+private const val FALLBACK_MODEL = "gemini-2.0-flash"
+private const val IMAGE_MODEL = "gemini-2.5-flash-image"
 
-private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val PRIMARY_TIMEOUT_MS = 30_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 private const val IMAGE_TIMEOUT_MS = 60_000L
+private const val MAX_UPLOAD_DIMENSION_PX = 1600
+private const val PLACEHOLDER_API_KEY = "MY_GEMINI_API_KEY"
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+private val TRANSIENT_HTTP_CODES = setOf(429, 500, 503, 504)
 private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "unavailable",
     "overloaded",
@@ -48,143 +49,188 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded",
 )
 
+private class GeminiApiException(
+    val statusCode: Int,
+    override val message: String,
+    val isTransient: Boolean
+) : IOException(message)
+
 class GuruTaiAiService {
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    // --- Structured JSON Schema Builders (Gemini REST OpenAPI subset) ---
+
+    private fun schemaString(description: String? = null): JSONObject =
+        JSONObject().put("type", "STRING").apply {
+            if (!description.isNullOrBlank()) put("description", description)
+        }
+
+    private fun schemaInt(description: String? = null): JSONObject =
+        JSONObject().put("type", "INTEGER").apply {
+            if (!description.isNullOrBlank()) put("description", description)
+        }
+
+    private fun schemaBool(description: String? = null): JSONObject =
+        JSONObject().put("type", "BOOLEAN").apply {
+            if (!description.isNullOrBlank()) put("description", description)
+        }
+
+    private fun schemaEnum(values: List<String>, description: String? = null): JSONObject =
+        JSONObject()
+            .put("type", "STRING")
+            .put("enum", JSONArray(values))
+            .apply {
+                if (!description.isNullOrBlank()) put("description", description)
+            }
+
+    private fun schemaArray(items: JSONObject, description: String? = null): JSONObject =
+        JSONObject()
+            .put("type", "ARRAY")
+            .put("items", items)
+            .apply {
+                if (!description.isNullOrBlank()) put("description", description)
+            }
+
+    private fun schemaObject(
+        properties: Map<String, JSONObject>,
+        required: List<String> = properties.keys.toList()
+    ): JSONObject {
+        val propsObj = JSONObject()
+        properties.forEach { (key, value) -> propsObj.put(key, value) }
+        return JSONObject()
+            .put("type", "OBJECT")
+            .put("properties", propsObj)
+            .put("required", JSONArray(required))
+    }
 
     // --- Structured JSON Schemas ---
 
-    private val lessonResponseSchema = Schema.obj(
-        properties = mapOf(
-            "speechText" to Schema.string(description = "Warm spoken explanation by MY AI TEACHER in natural Marathi (or requested language), concise 3-5 sentences suitable for TTS."),
-            "languageCode" to Schema.enumeration(values = listOf("mr-IN", "en-IN", "hi-IN")),
-            "gesture" to Schema.enumeration(
-                values = listOf("pointing_tv", "speaking", "listening", "praising", "thinking")
-            ),
-            "tvVisualType" to Schema.enumeration(
-                values = listOf(
-                    "solar_system",
-                    "water_cycle",
-                    "plant_parts",
-                    "shivaji_fort",
-                    "math_equation",
-                    "flashcard",
-                    "lesson_summary"
-                )
-            ),
-            "tvTitleEn" to Schema.string(description = "Short crisp English title for the Smart TV screen"),
-            "tvTitleMr" to Schema.string(description = "Short crisp Marathi title for the Smart TV screen"),
-            "tvSubtitle" to Schema.string(description = "One-line Marathi/English key takeaway or pronunciation hint"),
-            "visualKeyword" to Schema.string(description = "Single English keyword like mango, solar system, raigad fort, water cycle, fractions"),
-            "tvBulletPoints" to Schema.array(
-                items = Schema.string(),
-                description = "2 to 4 crisp bullet points for the Smart TV"
-            ),
-            "mathExpression" to Schema.string(description = "Optional step-by-step math expression or empty string"),
-            "emojiIcon" to Schema.string(description = "Single relevant emoji"),
-            "imagePrompt" to Schema.string(description = "Clean kid-safe educational illustration prompt in English for optional AI TV image generation"),
-            "praiseStarsEarned" to Schema.integer(description = "Stars awarded: 1 to 3"),
-            "isCorrectAnswer" to Schema.boolean(description = "True if praising a correct answer"),
-            "topicCompleted" to Schema.string(description = "Short Marathi/English topic name completed"),
-            "followUpQuestion" to Schema.string(description = "One fun interactive Marathi question to ask the child next")
-        )
-    )
-
-    private val notebookSchema = Schema.obj(
-        properties = mapOf(
-            "transcription" to Schema.string(description = "Transcribed handwritten text or math steps from the photo"),
-            "overallPraiseMr" to Schema.string(description = "Warm encouraging Marathi feedback praising effort first"),
-            "scoreOutOf10" to Schema.integer(description = "Score from 1 to 10"),
-            "starsEarned" to Schema.integer(description = "Stars awarded 1 to 5"),
-            "tvSummaryTitle" to Schema.string(description = "Short title shown on the Smart TV"),
-            "corrections" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "original" to Schema.string(),
-                        "corrected" to Schema.string(),
-                        "explanationMr" to Schema.string()
+    private val lessonResponseSchema: JSONObject by lazy {
+        schemaObject(
+            properties = linkedMapOf(
+                "speechText" to schemaString("Warm spoken explanation by MY AI TEACHER in natural Marathi (or requested language), concise 3-5 sentences suitable for TTS."),
+                "languageCode" to schemaEnum(listOf("mr-IN", "en-IN", "hi-IN")),
+                "gesture" to schemaEnum(listOf("pointing_tv", "speaking", "listening", "praising", "thinking")),
+                "tvVisualType" to schemaEnum(
+                    listOf(
+                        "solar_system",
+                        "water_cycle",
+                        "plant_parts",
+                        "shivaji_fort",
+                        "math_equation",
+                        "flashcard",
+                        "lesson_summary"
                     )
                 ),
-                description = "Spelling or math errors found with gentle Marathi corrections"
-            ),
-            "handwritingTipsMr" to Schema.array(
-                items = Schema.string(),
-                description = "2 to 4 practical handwriting improvement tips in Marathi"
+                "tvTitleEn" to schemaString("Short crisp English title for the Smart TV screen"),
+                "tvTitleMr" to schemaString("Short crisp Marathi title for the Smart TV screen"),
+                "tvSubtitle" to schemaString("One-line Marathi/English key takeaway or pronunciation hint"),
+                "visualKeyword" to schemaString("Single English keyword like mango, solar system, raigad fort, water cycle, fractions"),
+                "tvBulletPoints" to schemaArray(schemaString(), "2 to 4 crisp bullet points for the Smart TV"),
+                "mathExpression" to schemaString("Optional step-by-step math expression or empty string"),
+                "emojiIcon" to schemaString("Single relevant emoji"),
+                "imagePrompt" to schemaString("Clean kid-safe educational illustration prompt in English for optional AI TV image generation"),
+                "praiseStarsEarned" to schemaInt("Stars awarded: 1 to 3"),
+                "isCorrectAnswer" to schemaBool("True if praising a correct answer"),
+                "topicCompleted" to schemaString("Short Marathi/English topic name completed"),
+                "followUpQuestion" to schemaString("One fun interactive Marathi question to ask the child next")
             )
         )
-    )
+    }
 
-    private val gauriPlanSchema = Schema.obj(
-        properties = mapOf(
-            "revisionQuestionMr" to Schema.string(),
-            "revisionWordEn" to Schema.string(),
-            "revisionWordMr" to Schema.string(),
-            "todayWords" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "englishWord" to Schema.string(),
-                        "marathiMeaning" to Schema.string(),
-                        "pronunciationMr" to Schema.string(),
-                        "emoji" to Schema.string(),
-                        "sampleSentenceEn" to Schema.string()
-                    )
-                )
-            ),
-            "mathActivityTitle" to Schema.string(),
-            "mathProblem" to Schema.string(),
-            "mathHintMr" to Schema.string(),
-            "goodHabitMr" to Schema.string(),
-            "spokenEnglishLine" to Schema.string()
-        )
-    )
-
-    private val quizSchema = Schema.obj(
-        properties = mapOf(
-            "questions" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "questionMr" to Schema.string(),
-                        "questionEn" to Schema.string(),
-                        "visualKeyword" to Schema.string(),
-                        "emoji" to Schema.string(),
-                        "options" to Schema.array(items = Schema.string()),
-                        "correctIndex" to Schema.integer(),
-                        "encouragementMr" to Schema.string()
-                    )
+    private val notebookSchema: JSONObject by lazy {
+        schemaObject(
+            properties = linkedMapOf(
+                "transcription" to schemaString("Transcribed handwritten text or math steps from the photo"),
+                "overallPraiseMr" to schemaString("Warm encouraging Marathi feedback praising effort first"),
+                "scoreOutOf10" to schemaInt("Score from 1 to 10"),
+                "starsEarned" to schemaInt("Stars awarded 1 to 5"),
+                "tvSummaryTitle" to schemaString("Short title shown on the Smart TV"),
+                "corrections" to schemaArray(
+                    schemaObject(
+                        linkedMapOf(
+                            "original" to schemaString(),
+                            "corrected" to schemaString(),
+                            "explanationMr" to schemaString()
+                        )
+                    ),
+                    "Spelling or math errors found with gentle Marathi corrections"
+                ),
+                "handwritingTipsMr" to schemaArray(
+                    schemaString(),
+                    "2 to 4 practical handwriting improvement tips in Marathi"
                 )
             )
         )
-    )
+    }
 
-    private val chapterSchema = Schema.obj(
-        properties = mapOf(
-            "chapters" to Schema.array(items = Schema.string()),
-            "summaryMr" to Schema.string()
+    private val gauriPlanSchema: JSONObject by lazy {
+        schemaObject(
+            properties = linkedMapOf(
+                "revisionQuestionMr" to schemaString(),
+                "revisionWordEn" to schemaString(),
+                "revisionWordMr" to schemaString(),
+                "todayWords" to schemaArray(
+                    schemaObject(
+                        linkedMapOf(
+                            "englishWord" to schemaString(),
+                            "marathiMeaning" to schemaString(),
+                            "pronunciationMr" to schemaString(),
+                            "emoji" to schemaString(),
+                            "sampleSentenceEn" to schemaString()
+                        )
+                    )
+                ),
+                "mathActivityTitle" to schemaString(),
+                "mathProblem" to schemaString(),
+                "mathHintMr" to schemaString(),
+                "goodHabitMr" to schemaString(),
+                "spokenEnglishLine" to schemaString()
+            )
         )
-    )
+    }
 
-    // --- Lazy Models ---
+    private val quizSchema: JSONObject by lazy {
+        schemaObject(
+            properties = linkedMapOf(
+                "questions" to schemaArray(
+                    schemaObject(
+                        linkedMapOf(
+                            "questionMr" to schemaString(),
+                            "questionEn" to schemaString(),
+                            "visualKeyword" to schemaString(),
+                            "emoji" to schemaString(),
+                            "options" to schemaArray(schemaString()),
+                            "correctIndex" to schemaInt(),
+                            "encouragementMr" to schemaString()
+                        )
+                    )
+                )
+            )
+        )
+    }
 
-    private fun buildJsonModel(
-        modelName: String,
-        level: ThinkingLevel,
-        schema: Schema,
-        systemPrompt: String,
-        maxTokens: Int = 4096
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        generationConfig = generationConfig {
-            responseMimeType = "application/json"
-            responseSchema = schema
-            maxOutputTokens = maxTokens
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
-            }
-        },
-        systemInstruction = content { text(systemPrompt) }
-    )
+    private val chapterSchema: JSONObject by lazy {
+        schemaObject(
+            properties = linkedMapOf(
+                "chapters" to schemaArray(schemaString()),
+                "summaryMr" to schemaString()
+            )
+        )
+    }
+
+    // --- System Prompts ---
 
     private val teacherSystemPrompt = """
         You are MY AI TEACHER, a warm, loving, wise Indian female school teacher in Maharashtra.
-        You are teaching two young sisters:
+        You are teaching young students including:
         - Asmita (10 years old, 4th Standard Maharashtra Board)
         - Gauri (6 years old, UKG / बालवर्ग)
         Primary teaching language is natural, friendly, child-safe Marathi (मराठी), blending clear English and Hindi when teaching vocabulary, reading, or math terms.
@@ -200,144 +246,179 @@ class GuruTaiAiService {
         - lesson_summary for general Q&A, grammar, stories, habits
     """.trimIndent()
 
-    private val primaryTeacherModel by lazy {
-        buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, lessonResponseSchema, teacherSystemPrompt, 4096)
-    }
-    private val fallbackTeacherModel by lazy {
-        buildJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, lessonResponseSchema, teacherSystemPrompt, 4096)
-    }
+    private val notebookSystemPrompt =
+        "You are MY AI TEACHER, an encouraging Marathi school teacher reviewing a young girl's handwritten notebook photo. Be gentle, spot spelling or math errors accurately, and give practical Marathi handwriting tips."
 
-    private val primaryNotebookModel by lazy {
-        buildJsonModel(
-            PRIMARY_MODEL, ThinkingLevel.LOW, notebookSchema,
-            "You are MY AI TEACHER, an encouraging Marathi school teacher reviewing a young girl's handwritten notebook photo. Be gentle, spot spelling or math errors accurately, and give practical Marathi handwriting tips.",
-            4096
-        )
-    }
-    private val fallbackNotebookModel by lazy {
-        buildJsonModel(
-            FALLBACK_MODEL, ThinkingLevel.MINIMAL, notebookSchema,
-            "You are MY AI TEACHER, an encouraging Marathi school teacher reviewing a young girl's handwritten notebook photo. Be gentle, spot spelling or math errors accurately, and give practical Marathi handwriting tips.",
-            4096
-        )
-    }
+    private val gauriPlanSystemPrompt =
+        "Create a joyful daily UKG lesson plan for 6-year-old Gauri from Maharashtra, starting with a 5-minute revision of yesterday's word, 3 new English words with Marathi meanings, one fun visual math problem, a good habit, and one easy spoken English line."
 
-    private val primaryGauriModel by lazy {
-        buildJsonModel(
-            PRIMARY_MODEL, ThinkingLevel.LOW, gauriPlanSchema,
-            "Create a joyful daily UKG lesson plan for 6-year-old Gauri from Maharashtra, starting with a 5-minute revision of yesterday's word, 3 new English words with Marathi meanings, one fun visual math problem, a good habit, and one easy spoken English line.",
-            4096
-        )
-    }
-    private val fallbackGauriModel by lazy {
-        buildJsonModel(
-            FALLBACK_MODEL, ThinkingLevel.MINIMAL, gauriPlanSchema,
-            "Create a joyful daily UKG lesson plan for 6-year-old Gauri from Maharashtra, starting with a 5-minute revision of yesterday's word, 3 new English words with Marathi meanings, one fun visual math problem, a good habit, and one easy spoken English line.",
-            4096
-        )
-    }
+    private val quizSystemPrompt =
+        "Create a fun 5-question multiple-choice quiz with 4 short options each for a young Maharashtrian girl, using Marathi and English clearly with emoji visual cues."
 
-    private val primaryQuizModel by lazy {
-        buildJsonModel(
-            PRIMARY_MODEL, ThinkingLevel.LOW, quizSchema,
-            "Create a fun 5-question multiple-choice quiz with 4 short options each for a young Maharashtrian girl, using Marathi and English clearly with emoji visual cues.",
-            8192
-        )
-    }
-    private val fallbackQuizModel by lazy {
-        buildJsonModel(
-            FALLBACK_MODEL, ThinkingLevel.MINIMAL, quizSchema,
-            "Create a fun 5-question multiple-choice quiz with 4 short options each for a young Maharashtrian girl, using Marathi and English clearly with emoji visual cues.",
-            8192
-        )
-    }
+    private val chapterSystemPrompt =
+        "Extract a neat ordered list of 6 to 10 chapter titles in Marathi/English for the given Maharashtra Board textbook PDF name or sample text, plus a 1-sentence Marathi summary."
 
-    private val primaryChapterModel by lazy {
-        buildJsonModel(
-            PRIMARY_MODEL, ThinkingLevel.LOW, chapterSchema,
-            "Extract a neat ordered list of 6 to 10 chapter titles in Marathi/English for the given Maharashtra Board 4th Standard textbook PDF name or sample text, plus a 1-sentence Marathi summary.",
-            4096
-        )
-    }
-    private val fallbackChapterModel by lazy {
-        buildJsonModel(
-            FALLBACK_MODEL, ThinkingLevel.MINIMAL, chapterSchema,
-            "Extract a neat ordered list of 6 to 10 chapter titles in Marathi/English for the given Maharashtra Board 4th Standard textbook PDF name or sample text, plus a 1-sentence Marathi summary.",
-            4096
-        )
-    }
+    // --- REST Client & Failover Engine ---
 
-    private val imageModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = IMAGE_MODEL,
-            generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.IMAGE)
-                imageConfig = ImageConfig.builder()
-                    .setAspectRatio(AspectRatio.LANDSCAPE_16x9)
-                    .setImageSize(ImageSize.SIZE_1K)
-                    .build()
-            }
-        )
-    }
-
-    // --- Failover Engine ---
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { it in message }
+    private fun requireApiKey(): String {
+        val key = BuildConfig.GEMINI_API_KEY.trim()
+        if (key.isEmpty() || key == PLACEHOLDER_API_KEY) {
+            throw IllegalStateException(
+                "GEMINI_API_KEY सेट केलेली नाही. कृपया AI Studio मधील Secrets panel मध्ये तुमची GEMINI_API_KEY जोडा."
+            )
         }
-        return false
+        return key
     }
 
-    private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        block: suspend (GenerativeModel) -> T
-    ): T {
+    private fun bitmapToBase64Jpeg(bitmap: Bitmap): String {
+        val width = bitmap.width.coerceAtLeast(1)
+        val height = bitmap.height.coerceAtLeast(1)
+        val maxSide = maxOf(width, height)
+        val targetBitmap = if (maxSide > MAX_UPLOAD_DIMENSION_PX) {
+            val scale = MAX_UPLOAD_DIMENSION_PX.toFloat() / maxSide.toFloat()
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (width * scale).toInt().coerceAtLeast(1),
+                (height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            bitmap
+        }
+        val output = ByteArrayOutputStream()
+        return try {
+            targetBitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)
+            Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+        } finally {
+            if (targetBitmap !== bitmap) {
+                targetBitmap.recycle()
+            }
+        }
+    }
+
+    private fun extractErrorMessage(responseBody: String, statusCode: Int): String {
+        return try {
+            val errObj = JSONObject(responseBody).optJSONObject("error")
+            errObj?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: "Gemini API error (HTTP $statusCode)"
+        } catch (_: Exception) {
+            "Gemini API error (HTTP $statusCode)"
+        }
+    }
+
+    private suspend fun executeGenerateContent(
+        modelName: String,
+        body: JSONObject,
+        apiKey: String
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val url = "$GEMINI_BASE_URL/$modelName:generateContent"
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json; charset=utf-8")
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val message = extractErrorMessage(raw, response.code)
+                val lower = message.lowercase()
+                val transient = response.code in TRANSIENT_HTTP_CODES ||
+                    (response.code !in setOf(400, 401, 403, 404) &&
+                        TRANSIENT_SERVER_ERROR_PHRASES.any { it in lower })
+                throw GeminiApiException(response.code, message, transient)
+            }
+            if (raw.isBlank()) {
+                throw GeminiApiException(response.code, "Empty response from Gemini API.", true)
+            }
+            JSONObject(raw)
+        }
+    }
+
+    private suspend fun callStructuredJson(
+        systemPrompt: String,
+        schema: JSONObject,
+        promptText: String,
+        images: List<Bitmap> = emptyList(),
+        maxOutputTokens: Int = 4096
+    ): String {
+        val apiKey = requireApiKey()
+        val parts = JSONArray().apply {
+            images.forEach { bmp ->
+                put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject()
+                            .put("mime_type", "image/jpeg")
+                            .put("data", bitmapToBase64Jpeg(bmp))
+                    )
+                )
+            }
+            put(JSONObject().put("text", promptText))
+        }
+        val payload = JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+            )
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", parts)
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("responseSchema", schema)
+                    .put("maxOutputTokens", maxOutputTokens)
+            )
+
+        val responseJson = runWithFallback(apiKey, payload)
+        val candidates = responseJson.optJSONArray("candidates")
+            ?: throw IllegalStateException("No response candidates returned by Gemini API.")
+        val contentParts = candidates.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?: throw IllegalStateException("No content returned by Gemini API.")
+
+        val textBuilder = StringBuilder()
+        for (i in 0 until contentParts.length()) {
+            val partText = contentParts.optJSONObject(i)?.optString("text")
+            if (!partText.isNullOrEmpty()) {
+                textBuilder.append(partText)
+            }
+        }
+        val result = textBuilder.toString().trim()
+        if (result.isEmpty()) {
+            throw IllegalStateException("Empty JSON response returned by Gemini API.")
+        }
+        return result
+    }
+
+    private suspend fun runWithFallback(apiKey: String, payload: JSONObject): JSONObject {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) {
+                executeGenerateContent(PRIMARY_MODEL, payload, apiKey)
+            }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+        } catch (e: SocketTimeoutException) {
+            Log.w(TAG, "Primary model socket timeout; falling back", e)
+        } catch (e: GeminiApiException) {
+            if (!e.isTransient) throw e
+            Log.w(TAG, "Primary model hit transient HTTP ${e.statusCode}; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
-    }
-
-    private suspend fun streamJson(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        promptText: String,
-        imageBitmap: Bitmap? = null,
-        onPartial: ((Int) -> Unit)? = null
-    ): String = runWithFallback(primary, fallback) { model ->
-        val buffer = StringBuilder()
-        val inputContent = if (imageBitmap != null) {
-            content {
-                image(imageBitmap)
-                text(promptText)
-            }
-        } else {
-            content { text(promptText) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) {
+            executeGenerateContent(FALLBACK_MODEL, payload, apiKey)
         }
-        model.generateContentStream(inputContent).collect { chunk ->
-            val delta = chunk.text
-            if (!delta.isNullOrEmpty()) {
-                buffer.append(delta)
-                onPartial?.invoke(buffer.length)
-            }
-        }
-        buffer.toString()
     }
 
     // --- Public APIs ---
@@ -364,7 +445,12 @@ class GuruTaiAiService {
             appendLine("Student message / lesson request: $userPrompt")
         }
 
-        val rawJson = streamJson(primaryTeacherModel, fallbackTeacherModel, contextBlock)
+        val rawJson = callStructuredJson(
+            systemPrompt = teacherSystemPrompt,
+            schema = lessonResponseSchema,
+            promptText = contextBlock,
+            maxOutputTokens = 4096
+        )
         val obj = JSONObject(rawJson)
         val keyword = obj.optString("visualKeyword", userPrompt)
         val detectedType = CuratedMediaPack.detectVisualType(
@@ -412,7 +498,13 @@ class GuruTaiAiService {
             Parent/Student note: ${noteHint.ifBlank { "Check handwriting, spelling, and math steps carefully." }}
             Please transcribe what you see, praise effort warmly in Marathi, list any spelling or math corrections, and give 2-4 practical handwriting improvement tips in Marathi.
         """.trimIndent()
-        val rawJson = streamJson(primaryNotebookModel, fallbackNotebookModel, prompt, bitmap)
+        val rawJson = callStructuredJson(
+            systemPrompt = notebookSystemPrompt,
+            schema = notebookSchema,
+            promptText = prompt,
+            images = listOf(bitmap),
+            maxOutputTokens = 4096
+        )
         val obj = JSONObject(rawJson)
         val corrArr = obj.optJSONArray("corrections")
         val corrections = if (corrArr != null) {
@@ -452,7 +544,12 @@ class GuruTaiAiService {
             Yesterday's word to revise first (mandatory 5-minute revision): "$yesterdayEn" ($yesterdayMr).
             Include exactly 3 brand new daily words (fruits, animals, colors, birds, or daily objects) different from $yesterdayEn.
         """.trimIndent()
-        val rawJson = streamJson(primaryGauriModel, fallbackGauriModel, prompt)
+        val rawJson = callStructuredJson(
+            systemPrompt = gauriPlanSystemPrompt,
+            schema = gauriPlanSchema,
+            promptText = prompt,
+            maxOutputTokens = 4096
+        )
         val obj = JSONObject(rawJson)
         val wordsArr = obj.optJSONArray("todayWords")
         val words = if (wordsArr != null) {
@@ -497,7 +594,12 @@ class GuruTaiAiService {
             Cover these topics: $topicsStr.
             Each question must have 4 short options and correctIndex (0..3).
         """.trimIndent()
-        val rawJson = streamJson(primaryQuizModel, fallbackQuizModel, prompt)
+        val rawJson = callStructuredJson(
+            systemPrompt = quizSystemPrompt,
+            schema = quizSchema,
+            promptText = prompt,
+            maxOutputTokens = 8192
+        )
         val arr = JSONObject(rawJson).getJSONArray("questions")
         return (0 until arr.length()).map { idx ->
             val q = arr.getJSONObject(idx)
@@ -525,9 +627,14 @@ class GuruTaiAiService {
             Subject: $subjectNameEn ($subjectNameMr)
             Custom Book Name: $bookName
             Uploaded PDF file name: $pdfFileName
-            Generate a well-structured Maharashtra Board 4th Standard chapter list (7 to 10 realistic chapters in Marathi + English) matching this book, plus a short encouraging Marathi summary.
+            Generate a well-structured Maharashtra Board chapter list (7 to 10 realistic chapters in Marathi + English) matching this book, plus a short encouraging Marathi summary.
         """.trimIndent()
-        val rawJson = streamJson(primaryChapterModel, fallbackChapterModel, prompt)
+        val rawJson = callStructuredJson(
+            systemPrompt = chapterSystemPrompt,
+            schema = chapterSchema,
+            promptText = prompt,
+            maxOutputTokens = 4096
+        )
         val obj = JSONObject(rawJson)
         val arr = obj.getJSONArray("chapters")
         val chapters = (0 until arr.length()).map { arr.getString(it) }
@@ -565,11 +672,12 @@ class GuruTaiAiService {
             }
         }
 
-        val rawJson = streamJson(
-            primary = primaryTeacherModel,
-            fallback = fallbackTeacherModel,
+        val rawJson = callStructuredJson(
+            systemPrompt = teacherSystemPrompt,
+            schema = lessonResponseSchema,
             promptText = prompt,
-            imageBitmap = pageBitmap
+            images = listOf(pageBitmap),
+            maxOutputTokens = 4096
         )
         val obj = JSONObject(rawJson)
         val bulletArr = obj.optJSONArray("tvBulletPoints")
@@ -622,18 +730,13 @@ class GuruTaiAiService {
             Also write a short 1-sentence encouraging summary in $langHint.
         """.trimIndent()
 
-        val rawJson = runWithFallback(primaryChapterModel, fallbackChapterModel) { model ->
-            val buffer = StringBuilder()
-            val input = content {
-                pageBitmaps.forEach { bmp -> image(bmp) }
-                text(prompt)
-            }
-            model.generateContentStream(input).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) buffer.append(delta)
-            }
-            buffer.toString()
-        }
+        val rawJson = callStructuredJson(
+            systemPrompt = chapterSystemPrompt,
+            schema = chapterSchema,
+            promptText = prompt,
+            images = pageBitmaps,
+            maxOutputTokens = 4096
+        )
         val obj = JSONObject(rawJson)
         val arr = obj.getJSONArray("chapters")
         val chapters = (0 until arr.length()).map { arr.getString(it) }
@@ -645,14 +748,44 @@ class GuruTaiAiService {
     }
 
     suspend fun generateSmartTvIllustration(promptText: String): Bitmap {
-        val kidSafePrompt = "Bright colorful Indian children's educational textbook illustration for a classroom Smart TV screen, clean flat storybook style, no text, no watermark: $promptText"
-        val response = withTimeout(IMAGE_TIMEOUT_MS) {
-            imageModel.generateContent(kidSafePrompt)
+        val apiKey = requireApiKey()
+        val kidSafePrompt =
+            "Bright colorful Indian children's educational textbook illustration for a classroom Smart TV screen, clean flat storybook style, 16:9 widescreen, no text, no watermark: $promptText"
+
+        val payload = JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", kidSafePrompt)))
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseModalities", JSONArray().put("IMAGE").put("TEXT"))
+            )
+
+        val responseJson = withTimeout(IMAGE_TIMEOUT_MS) {
+            executeGenerateContent(IMAGE_MODEL, payload, apiKey)
         }
-        val imagePart = response.candidates.firstOrNull()
-            ?.content?.parts?.filterIsInstance<ImagePart>()
-            ?.firstOrNull()
-        return imagePart?.image
-            ?: throw IllegalStateException("No image was returned by the model.")
+        val parts = responseJson.optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?: throw IllegalStateException("No image was returned by Gemini API.")
+
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            val inlineData = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
+            val base64 = inlineData?.optString("data").orEmpty()
+            if (base64.isNotBlank()) {
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (decoded != null) return decoded
+            }
+        }
+        throw IllegalStateException("No image was returned by Gemini API.")
     }
 }
