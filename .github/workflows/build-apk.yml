@@ -107,8 +107,25 @@ jobs:
 
           echo "Temporary debug keystore is ready for this build runner only."
 
+      - name: Configure Gemini API key
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          CLEAN_KEY="$(printf '%s' "${GEMINI_API_KEY:-}" | tr -d '\r\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+          if [ -z "$CLEAN_KEY" ]; then
+            echo "::warning::GEMINI_API_KEY repository secret is not set. Building with placeholder from .env.example."
+            exit 0
+          fi
+
+          printf 'GEMINI_API_KEY=%s\n' "$CLEAN_KEY" > .env
+          echo "GEMINI_API_KEY loaded into temporary .env for this build runner only."
+
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Remove temporary .env file
+        if: always()
+        run: rm -f .env
 
       - name: Verify debug APK
         id: verify_apk
