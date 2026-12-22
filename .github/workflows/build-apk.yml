@@ -17,11 +17,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Temurin Java 17
+      - name: Set up Temurin Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Verify Java environment
         run: |
@@ -62,7 +62,7 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Create temporary debug keystore
+      - name: Prepare debug keystore
         run: |
           KEYTOOL="$JAVA_HOME/bin/keytool"
           if [ ! -x "$KEYTOOL" ]; then
@@ -70,7 +70,10 @@ jobs:
             exit 1
           fi
 
-          if [ ! -f "./debug.keystore" ]; then
+          if [ ! -f "./debug.keystore" ] && [ -f "./debug.keystore.base64" ]; then
+            echo "Restoring ./debug.keystore from ./debug.keystore.base64..."
+            base64 -d ./debug.keystore.base64 > ./debug.keystore
+          elif [ ! -f "./debug.keystore" ]; then
             echo "Generating temporary ./debug.keystore..."
             "$KEYTOOL" -genkeypair \
               -v \
@@ -91,7 +94,7 @@ jobs:
           fi
 
           if [ ! -s "./debug.keystore" ]; then
-            echo "::error::./debug.keystore is missing or empty after generation."
+            echo "::error::./debug.keystore is missing or empty."
             exit 1
           fi
 
@@ -101,31 +104,28 @@ jobs:
           fi
 
           if [ ! -s "$HOME/.android/debug.keystore" ]; then
-            echo "::error::Failed to ensure temporary debug keystore at ~/.android/debug.keystore."
+            echo "::error::Failed to ensure debug keystore at ~/.android/debug.keystore."
             exit 1
           fi
 
-          echo "Temporary debug keystore is ready for this build runner only."
+          echo "Debug keystore is ready."
 
-      - name: Configure Gemini API key
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - name: Verify Firebase configuration
         run: |
-          CLEAN_KEY="$(printf '%s' "${GEMINI_API_KEY:-}" | tr -d '\r\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
-          if [ -z "$CLEAN_KEY" ]; then
-            echo "::warning::GEMINI_API_KEY repository secret is not set. Building with placeholder from .env.example."
-            exit 0
+          if [ ! -s "app/google-services.json" ]; then
+            echo "::error::app/google-services.json is missing or empty. Please push all latest project files from AI Studio to GitHub before building."
+            exit 1
           fi
+          echo "Firebase config (app/google-services.json) found."
 
-          printf 'GEMINI_API_KEY=%s\n' "$CLEAN_KEY" > .env
-          echo "GEMINI_API_KEY loaded into temporary .env for this build runner only."
+      - name: Accept Android SDK licenses
+        run: |
+          if command -v sdkmanager >/dev/null 2>&1; then
+            yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          fi
 
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
-
-      - name: Remove temporary .env file
-        if: always()
-        run: rm -f .env
 
       - name: Verify debug APK
         id: verify_apk
