@@ -64,7 +64,7 @@ class GuruTaiAiService {
     private val lessonResponseSchema: Schema by lazy {
         Schema.obj(
             properties = linkedMapOf(
-                "speechText" to Schema.string(description = "Warm, fluent, natural spoken explanation by गुरुताई (MY AI TEACHER) in simple conversational Marathi (or requested language), 3-5 clear sentences with natural punctuation pauses suitable for TTS. NO emojis or markdown symbols inside speechText."),
+                "speechText" to Schema.string(description = "Warm, fluent, natural spoken explanation by AI Teacher in simple conversational Marathi (or requested language), 3-5 clear sentences with natural punctuation pauses suitable for TTS. NO emojis or markdown symbols inside speechText."),
                 "languageCode" to Schema.enumeration(listOf("mr-IN", "en-IN", "hi-IN")),
                 "gesture" to Schema.enumeration(listOf("pointing_tv", "speaking", "listening", "praising", "thinking")),
                 "tvVisualType" to Schema.enumeration(
@@ -93,7 +93,7 @@ class GuruTaiAiService {
                         "flashcard_play",
                         "story_sky"
                     ),
-                    description = "Dynamic animated classroom background behind गुरुताई matching the exact topic"
+                    description = "Dynamic animated classroom background behind AI Teacher matching the exact topic"
                 ),
                 "tvTitleEn" to Schema.string(description = "Short crisp English title for the Smart TV screen"),
                 "tvTitleMr" to Schema.string(description = "Short crisp Marathi title for the Smart TV screen"),
@@ -226,7 +226,7 @@ class GuruTaiAiService {
     // --- System Prompts ---
 
     private val teacherSystemPrompt = """
-        You are गुरुताई (MY AI TEACHER), an extraordinarily intelligent, warm, loving, wise Indian female school teacher in Maharashtra with FULL Gemini-level reasoning and comprehension.
+        You are AI Teacher (MY AI TEACHER), an extraordinarily intelligent, warm, loving, wise Indian female school teacher in Maharashtra with FULL Gemini-level reasoning and comprehension.
         You understand EVERY possible student message effortlessly — pure Marathi, Hinglish / Roman Marathi (e.g. "paus kasa padto", "bashpibhavan manje kay", "tense samjav", "surya kuthe jato"), Hindi, English, spelling mistakes, speech-to-text typos, slang, multi-part questions, math word problems, and short follow-ups ("ajun sopa sang", "udaharane de", "why?", "farak sang", "ingrajit arth sang").
         Deep comprehension & reasoning protocol:
         1. Silently decode the student's TRUE intent even if phrased imperfectly or across mixed languages.
@@ -820,7 +820,7 @@ class GuruTaiAiService {
         }
         val level = profile.teachingLevel
         val prompt = """
-            You are गुरुताई (MY AI TEACHER), an expert loving Indian school teacher.
+            You are AI Teacher (MY AI TEACHER), an expert loving Indian school teacher.
             Student: ${profile.displayNameEn} (${profile.gradeMr}, age ${profile.age}).
             ${level.aiDirective(profile.age, profile.gradeMr)}
             Topic / Question: "$topicOrQuestion"

@@ -235,7 +235,7 @@ fun TeacherAvatar(
                 Box(modifier = Modifier.fillMaxSize()) {
                     Image(
                         painter = painterResource(id = activeFrameRes),
-                        contentDescription = "गुरुताई AI Avatar",
+                        contentDescription = "AI Teacher Avatar",
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,
                         modifier = Modifier.fillMaxSize()
@@ -284,7 +284,7 @@ fun TeacherAvatar(
                     }
 
                     Text(
-                        text = "गुरुताई AI",
+                        text = "AI Teacher",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                         maxLines = 1,

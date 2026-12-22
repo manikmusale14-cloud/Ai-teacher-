@@ -323,7 +323,7 @@ class VoiceController(private val context: Context) : TextToSpeech.OnInitListene
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
                         _isListening.value = true
-                        _voiceStatusMessage.value = "गुरुताई ऐकत आहेत... बोला!"
+                        _voiceStatusMessage.value = "AI Teacher ऐकत आहेत... बोला!"
                     }
 
                     override fun onBeginningOfSpeech() = Unit

@@ -535,7 +535,7 @@ fun ParentReportScreen(
                     }
 
                     Text(
-                        text = "आता या अ‍ॅपला कोणत्याही API Key ची गरज नाही! तुमचा भाऊ किंवा मित्र APK इन्स्टॉल करून थेट गुरुताई AI वापरू शकतात.",
+                        text = "आता या अ‍ॅपला कोणत्याही API Key ची गरज नाही! तुमचा भाऊ किंवा मित्र APK इन्स्टॉल करून थेट AI Teacher वापरू शकतात.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

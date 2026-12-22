@@ -535,7 +535,7 @@ fun AskQuestionScreen(
                                     ) {
                                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
-                                                text = "गुरुताईंचे स्पष्टीकरण:",
+                                                text = "AI Teacher चे स्पष्टीकरण:",
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                                 color = PraiseGreen
                                             )
@@ -583,7 +583,7 @@ fun AskQuestionScreen(
                     modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp)
                 ) {
                     Text(
-                        text = "वर कोणताही विषय निवडा किंवा प्रश्न टाइप करा (उदा. Tense). गुरुताई प्रत्येक मुद्दा एक-एक करून समजावून सांगतील आणि प्रत्येक टप्प्यावर वहीत काय लिहायचे तेही दाखवतील.",
+                        text = "वर कोणताही विषय निवडा किंवा प्रश्न टाइप करा (उदा. Tense). AI Teacher प्रत्येक मुद्दा एक-एक करून समजावून सांगतील आणि प्रत्येक टप्प्यावर वहीत काय लिहायचे तेही दाखवतील.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)

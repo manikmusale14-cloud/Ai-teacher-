@@ -99,7 +99,7 @@ private const val BOARD_BOT_LEFT = 0.7488f
 
 /**
  * Full-width classroom stage replicating the sunlit Indian classroom & interactive Smartboard
- * scene with GuruTai standing on the left pointing a stylus in front of the live animated board,
+ * scene with AI Teacher standing on the left pointing a stylus in front of the live animated board,
  * complete with real-time lip-sync mouth frames and natural periodic eye blinking.
  */
 @Composable
@@ -169,7 +169,7 @@ fun InteractiveClassroomStage(
         gesture == TeacherGesture.PRAISING -> "शाब्बास!"
         gesture == TeacherGesture.THINKING -> "विचार..."
         isSpeaking -> "बोलत आहे"
-        else -> "गुरुताई AI"
+        else -> "AI Teacher"
     }
 
     BoxWithConstraints(
@@ -183,10 +183,10 @@ fun InteractiveClassroomStage(
         val fullW = constraints.maxWidth.toFloat()
         val fullH = constraints.maxHeight.toFloat()
 
-        // 1. Base classroom scene with lip-synced & blinking GuruTai on the left
+        // 1. Base classroom scene with lip-synced & blinking AI Teacher on the left
         Image(
             painter = painterResource(id = activeSceneRes),
-            contentDescription = "गुरुताई AI Classroom Scene",
+            contentDescription = "AI Teacher Classroom Scene",
             contentScale = ContentScale.FillBounds,
             modifier = Modifier.fillMaxSize()
         )
@@ -236,7 +236,7 @@ fun InteractiveClassroomStage(
                         Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFF4CAF50)))
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = media.titleMr.ifBlank { "गुरुताई स्मार्ट बोर्ड" },
+                            text = media.titleMr.ifBlank { "AI Teacher स्मार्ट बोर्ड" },
                             color = Color(0xFF334155),
                             fontSize = 7.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -279,7 +279,7 @@ fun InteractiveClassroomStage(
                             ) {
                                 CircularProgressIndicator(color = SaffronPrimary, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
                                 Spacer(Modifier.height(4.dp))
-                                Text("गुरुताई उत्तर तयार करत आहेत...", color = Color(0xFF1E293B), fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                                Text("AI Teacher उत्तर तयार करत आहेत...", color = Color(0xFF1E293B), fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
 
@@ -344,7 +344,7 @@ fun InteractiveClassroomStage(
             }
         }
 
-        // 3. GuruTai's pointing forearm, bangle, hand & silver stylus overlaid IN FRONT of the board!
+        // 3. AI Teacher's pointing forearm, bangle, hand & silver stylus overlaid IN FRONT of the board!
         Image(
             painter = painterResource(id = R.drawable.img_scene_hand_overlay),
             contentDescription = null,

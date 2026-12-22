@@ -413,7 +413,7 @@ fun ClassroomScreen(
             }
         }
 
-        // 2. Reference-Matched Sunlit Indian Classroom Stage (GuruTai pointing left + Live Dual-Panel Smartboard right)
+        // 2. Reference-Matched Sunlit Indian Classroom Stage (AI Teacher pointing left + Live Dual-Panel Smartboard right)
         item {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -504,7 +504,7 @@ fun ClassroomScreen(
                                             .background(if (isSpeaking) TurmericGold else PeacockTeal)
                                     )
                                     Text(
-                                        text = if (isSpeaking) "गुरुताई बोलत आहेत..." else "गुरुताई म्हणतात",
+                                        text = if (isSpeaking) "AI Teacher बोलत आहेत..." else "AI Teacher म्हणतात",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                         color = if (isSpeaking) Color.White else PeacockTeal,
                                         maxLines = 1

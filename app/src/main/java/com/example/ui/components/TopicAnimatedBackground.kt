@@ -33,7 +33,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Full-bleed context-aware animated background sitting behind the Smart TV and गुरुताई AI.
+ * Full-bleed context-aware animated background sitting behind the Smart TV and AI Teacher.
  * Transitions smoothly with Crossfade whenever the explanation topic changes.
  */
 @Composable

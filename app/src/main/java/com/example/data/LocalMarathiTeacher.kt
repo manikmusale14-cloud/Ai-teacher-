@@ -3,7 +3,7 @@ package com.example.data
 import java.util.Locale
 
 /**
- * Built-in Marathi teaching engine ensuring गुरुताई (MY AI TEACHER) ALWAYS shows
+ * Built-in Marathi teaching engine ensuring AI Teacher ALWAYS shows
  * a rich, accurate Marathi explanation with synced Smart TV diagram, animated background,
  * stage steps, and follow-up question even when offline or when GEMINI_API_KEY is not configured.
  */
@@ -460,12 +460,12 @@ object LocalMarathiTeacher {
             // 10. Greetings / नमस्कार
             containsAny(lower, "नमस्कार", "हॅलो", "हाय", "hello", "hi", "namaskar", "good morning", "good evening", "सुप्रभात") ->
                 TeacherResponse(
-                    speechText = "नमस्कार $studentPrefix! गुरुताईच्या स्मार्ट वर्गात तुझे मनापासून स्वागत आहे. आज आपण विज्ञान, गणित, इतिहास किंवा कोणतीही छान गोष्ट मराठीत शिकूया. खालील बटन दाब किंवा तुला पडलेला प्रश्न विचार!",
+                    speechText = "नमस्कार $studentPrefix! AI Teacher च्या स्मार्ट वर्गात तुझे मनापासून स्वागत आहे. आज आपण विज्ञान, गणित, इतिहास किंवा कोणतीही छान गोष्ट मराठीत शिकूया. खालील बटन दाब किंवा तुला पडलेला प्रश्न विचार!",
                     language = SpeakLanguage.MARATHI,
                     gesture = TeacherGesture.PRAISING,
                     tvMedia = SmartTvMedia(
                         visualType = SmartTvVisualType.LESSON_SUMMARY,
-                        titleEn = "Welcome to GuruTai AI",
+                        titleEn = "Welcome to AI Teacher",
                         titleMr = "नमस्कार $studentPrefix!",
                         subtitle = "चला आज काहीतरी नवीन शिकूया",
                         visualKeyword = "classroom",
