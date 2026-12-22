@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.StudentProfile
+import com.example.data.TeachingLevel
 import com.example.ui.theme.PeacockTeal
 import com.example.ui.theme.SaffronPrimary
 
@@ -89,7 +90,7 @@ fun StudentProfileDialog(
                         nameError = null
                     },
                     label = { Text("मुलाचे / मुलीचे नाव") },
-                    placeholder = { Text("उदा. आरव, सिया, अस्मिता...") },
+                    placeholder = { Text("उदा. आरव, सिया, अन्वी...") },
                     isError = nameError != null,
                     supportingText = nameError?.let { msg -> { Text(msg) } },
                     singleLine = true,
@@ -138,7 +139,17 @@ fun StudentProfileDialog(
                 ) {
                     OutlinedTextField(
                         value = ageText,
-                        onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) ageText = it },
+                        onValueChange = {
+                            if (it.length <= 2 && it.all(Char::isDigit)) {
+                                ageText = it
+                                val parsedAge = it.toIntOrNull()
+                                if (parsedAge != null && parsedAge in 3..18) {
+                                    val lvl = TeachingLevel.forAge(parsedAge)
+                                    isYoungKidMode = lvl.isPlayMode
+                                    targetMinutes = lvl.recommendedMinutes
+                                }
+                            }
+                        },
                         label = { Text("वय (Age)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
@@ -158,6 +169,34 @@ fun StudentProfileDialog(
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                // Live Age-Adaptive Teaching Level Preview
+                val previewAge = (ageText.toIntOrNull() ?: 8).coerceIn(3, 18)
+                val previewLevel = TeachingLevel.forAge(previewAge)
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, PeacockTeal.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .testTag("student_teaching_level_preview")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "शिक्षण पातळी (वयानुसार): ${previewLevel.labelMr}",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = PeacockTeal
+                        )
+                        Text(
+                            text = "${previewLevel.descriptionMr} • रोजचे ${previewLevel.defaultLessonPoints} मुद्दे",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                 }
 
                 Text("अवतार निवडा:", style = MaterialTheme.typography.labelLarge)

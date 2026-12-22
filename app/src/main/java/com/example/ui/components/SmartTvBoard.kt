@@ -45,6 +45,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -200,9 +201,13 @@ fun SmartTvBoard(
                                 SmartTvVisualType.DIAGRAM_SOLAR_SYSTEM ->
                                     SolarSystemTvContent(state, orbitAngle)
                                 SmartTvVisualType.DIAGRAM_WATER_CYCLE ->
-                                    WaterCycleTvContent(state, bobPhase)
+                                    WaterCycleTvContent(state, bobPhase, orbitAngle)
                                 SmartTvVisualType.DIAGRAM_PLANT_PARTS ->
                                     PlantPartsTvContent(state, bobPhase)
+                                SmartTvVisualType.DIAGRAM_PHOTOSYNTHESIS ->
+                                    PhotosynthesisTvContent(state, bobPhase)
+                                SmartTvVisualType.DIAGRAM_DAY_NIGHT ->
+                                    DayNightTvContent(state, orbitAngle)
                                 SmartTvVisualType.HISTORY_SHIVAJI_FORT ->
                                     ShivajiFortTvContent(state, bobPhase)
                                 SmartTvVisualType.FLASHCARD ->
@@ -344,61 +349,337 @@ private fun SolarSystemTvContent(media: SmartTvMedia, orbitAngle: Float) {
 }
 
 @Composable
-private fun WaterCycleTvContent(media: SmartTvMedia, bobPhase: Float) {
+private fun WaterCycleTvContent(media: SmartTvMedia, bobPhase: Float, orbitAngle: Float) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color(0xFF1565C0), Color(0xFF4FC3F7), Color(0xFFE0F7FA))
+                    colors = listOf(Color(0xFF0D47A1), Color(0xFF29B6F6), Color(0xFFE0F7FA))
                 )
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val u = size.minDimension * 0.01f
-            // Sun
-            drawCircle(
-                color = Color(0xFFFFEB3B),
-                radius = 12f * u,
-                center = Offset(size.width * 0.80f, size.height * 0.24f)
-            )
-            // Sea / river
-            drawRoundRect(
-                color = Color(0xFF0277BD),
-                topLeft = Offset(0f, size.height * 0.68f),
-                size = Size(size.width, size.height * 0.32f),
-                cornerRadius = CornerRadius(0f, 0f)
-            )
+            // Rotating sun rays + glowing sun
+            val sunCenter = Offset(size.width * 0.80f, size.height * 0.25f)
+            val sunR = 11f * u
+            for (i in 0 until 8) {
+                val deg = Math.toRadians((orbitAngle * 0.6f + i * 45f).toDouble())
+                drawLine(
+                    color = Color(0xFFFFF59D).copy(alpha = 0.72f),
+                    start = Offset(
+                        sunCenter.x + (sunR * 1.25f * cos(deg)).toFloat(),
+                        sunCenter.y + (sunR * 1.25f * sin(deg)).toFloat()
+                    ),
+                    end = Offset(
+                        sunCenter.x + (sunR * 1.85f * cos(deg)).toFloat(),
+                        sunCenter.y + (sunR * 1.85f * sin(deg)).toFloat()
+                    ),
+                    strokeWidth = (1.6f * u).coerceAtLeast(2f),
+                    cap = StrokeCap.Round
+                )
+            }
+            drawCircle(color = Color(0xFFFFEE58).copy(alpha = 0.35f), radius = sunR * 1.4f, center = sunCenter)
+            drawCircle(color = Color(0xFFFFD600), radius = sunR, center = sunCenter)
+
+            // Sea / river with gentle wave crest
+            val waterTop = size.height * 0.68f
+            val wavePath = Path().apply {
+                moveTo(0f, size.height)
+                lineTo(0f, waterTop)
+                val step = size.width / 8f
+                for (i in 0..8) {
+                    val x = i * step
+                    val y = waterTop + sin(i * 1.1f + bobPhase * Math.PI * 2.0).toFloat() * (2.5f * u)
+                    lineTo(x, y)
+                }
+                lineTo(size.width, size.height)
+                close()
+            }
+            drawPath(wavePath, color = Color(0xFF0277BD))
+
             // Cloud
-            val cloudY = size.height * 0.22f + bobPhase * 4f * u
-            val cx = size.width * 0.28f
+            val cloudY = size.height * 0.24f + bobPhase * 3.5f * u
+            val cx = size.width * 0.24f
+            drawCircle(Color(0xFFCFD8DC), 11f * u, Offset(cx + 12f * u, cloudY + 2f * u))
             drawCircle(Color.White, 12f * u, Offset(cx, cloudY))
             drawCircle(Color.White, 14f * u, Offset(cx + 12f * u, cloudY - 4f * u))
             drawCircle(Color.White, 11f * u, Offset(cx + 25f * u, cloudY))
 
             // Rain drops
-            for (i in 0..4) {
-                val dropX = cx + i * 6.5f * u
-                val dropY = cloudY + 15f * u + ((bobPhase * 18f * u + i * 5f * u) % (26f * u))
+            for (i in 0..5) {
+                val dropX = cx - 2f * u + i * 5.8f * u
+                val dropY = cloudY + 13f * u + ((bobPhase * 22f * u + i * 5.5f * u) % (26f * u))
                 drawLine(
                     color = Color(0xFF01579B),
                     start = Offset(dropX, dropY),
-                    end = Offset(dropX - 1.5f * u, dropY + 6f * u),
-                    strokeWidth = (1.6f * u).coerceAtLeast(2f)
+                    end = Offset(dropX - 1.5f * u, dropY + 5.5f * u),
+                    strokeWidth = (1.6f * u).coerceAtLeast(2f),
+                    cap = StrokeCap.Round
                 )
             }
-            // Evaporation arrows
+
+            // Smooth rising wavy evaporation curves
             for (i in 0..2) {
-                val ex = size.width * 0.62f + i * 14f * u
-                val ey = size.height * 0.62f - bobPhase * 12f * u
-                drawLine(
+                val baseX = size.width * 0.60f + i * 13f * u
+                val shift = bobPhase * 10f * u
+                val vaporPath = Path().apply {
+                    val startY = size.height * 0.65f - shift * 0.35f
+                    moveTo(baseX, startY)
+                    quadraticTo(baseX - 4f * u, startY - 9f * u, baseX, startY - 18f * u)
+                    quadraticTo(baseX + 4f * u, startY - 27f * u, baseX - 2f * u, startY - 35f * u)
+                }
+                drawPath(
+                    path = vaporPath,
                     color = Color.White.copy(alpha = 0.85f),
-                    start = Offset(ex, ey + 10f * u),
-                    end = Offset(ex, ey),
-                    strokeWidth = (1.8f * u).coerceAtLeast(2f)
+                    style = Stroke(width = (1.8f * u).coerceAtLeast(2f), cap = StrokeCap.Round)
                 )
+            }
+
+            // Subtle rotating cycle arc indicator in center
+            val arcCenter = Offset(size.width * 0.50f, size.height * 0.44f)
+            val arcRadius = 11f * u
+            drawArc(
+                color = Color.White.copy(alpha = 0.72f),
+                startAngle = orbitAngle,
+                sweepAngle = 220f,
+                useCenter = false,
+                topLeft = Offset(arcCenter.x - arcRadius, arcCenter.y - arcRadius),
+                size = Size(arcRadius * 2f, arcRadius * 2f),
+                style = Stroke(width = (1.8f * u).coerceAtLeast(2f), cap = StrokeCap.Round)
+            )
+            val tipRad = Math.toRadians((orbitAngle + 220f).toDouble())
+            val tip = Offset(
+                arcCenter.x + (arcRadius * cos(tipRad)).toFloat(),
+                arcCenter.y + (arcRadius * sin(tipRad)).toFloat()
+            )
+            drawCircle(color = TurmericGold, radius = 2.6f * u, center = tip)
+        }
+
+        // Crisp Marathi cycle labels
+        Surface(
+            color = Color.White.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 8.dp, top = 28.dp)
+        ) {
+            Text(
+                text = "२. ढग • ३. पाऊस",
+                color = Color(0xFF01579B),
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Surface(
+            color = Color.White.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 8.dp, top = 16.dp)
+        ) {
+            Text(
+                text = "१. बाष्पीभवन ↑",
+                color = Color(0xFF006064),
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+
+        TvBottomCaption(
+            titleMr = media.titleMr,
+            titleEn = media.titleEn,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+    }
+}
+
+@Composable
+private fun PhotosynthesisTvContent(media: SmartTvMedia, bobPhase: Float) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFFB3E5FC), Color(0xFFE8F5E9), Color(0xFFC8E6C9))
+                )
+            )
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val u = size.minDimension * 0.01f
+            val groundY = size.height * 0.68f
+            // Soil strip
+            drawRect(
+                color = Color(0xFF6D4C41),
+                topLeft = Offset(0f, groundY),
+                size = Size(size.width, size.height - groundY)
+            )
+            // Sun + animated rays toward leaves
+            val sunCenter = Offset(size.width * 0.82f, size.height * 0.22f)
+            drawCircle(color = Color(0xFFFFEE58).copy(alpha = 0.45f), radius = 15f * u, center = sunCenter)
+            drawCircle(color = Color(0xFFFFC107), radius = 10f * u, center = sunCenter)
+            for (i in 0..2) {
+                val endX = size.width * (0.48f + i * 0.06f)
+                val endY = size.height * (0.36f + i * 0.04f)
+                drawLine(
+                    color = Color(0xFFFFD54F).copy(alpha = 0.5f + bobPhase * 0.35f),
+                    start = Offset(sunCenter.x - 6f * u, sunCenter.y + 6f * u),
+                    end = Offset(endX, endY),
+                    strokeWidth = (1.6f * u).coerceAtLeast(2f),
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // Plant roots, stem, leaves
+            val stemX = size.width * 0.50f
+            val sway = (bobPhase - 0.5f) * 2.5f * u
+            drawLine(Color(0xFFD7CCC8), Offset(stemX, groundY), Offset(stemX - 11f * u, groundY + 15f * u), (2f * u).coerceAtLeast(2f))
+            drawLine(Color(0xFFD7CCC8), Offset(stemX, groundY), Offset(stemX + 11f * u, groundY + 16f * u), (2f * u).coerceAtLeast(2f))
+            drawLine(
+                color = Color(0xFF2E7D32),
+                start = Offset(stemX, groundY),
+                end = Offset(stemX + sway, size.height * 0.28f),
+                strokeWidth = (3.8f * u).coerceAtLeast(4f),
+                cap = StrokeCap.Round
+            )
+            drawOval(Color(0xFF43A047), Offset(stemX - 24f * u + sway * 0.5f, size.height * 0.42f), Size(24f * u, 11f * u))
+            drawOval(Color(0xFF388E3C), Offset(stemX + 1f * u + sway * 0.5f, size.height * 0.36f), Size(25f * u, 12f * u))
+
+            // Rising Oxygen bubbles from left leaf
+            for (i in 0..3) {
+                val bx = stemX - 16f * u + (i % 2) * 7f * u
+                val by = size.height * 0.42f - ((bobPhase * 22f * u + i * 7f * u) % (22f * u))
+                drawCircle(color = Color(0xFF00ACC1).copy(alpha = 0.85f), radius = 2.8f * u, center = Offset(bx, by))
+            }
+            // Rising blue water droplets from roots
+            for (i in 0..1) {
+                val wx = stemX + (if (i == 0) -3f * u else 3f * u)
+                val wy = groundY + 6f * u - ((bobPhase * 18f * u + i * 8f * u) % (18f * u))
+                drawCircle(color = Color(0xFF1E88E5), radius = 2.4f * u, center = Offset(wx, wy))
             }
         }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 8.dp, top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("☀️ सूर्यप्रकाश", "💧 पाणी + CO₂", "🌬️ ऑक्सिजन (O₂)").forEach { label ->
+                Surface(color = Color.White.copy(alpha = 0.88f), shape = RoundedCornerShape(6.dp)) {
+                    Text(
+                        text = label,
+                        color = Color(0xFF1B5E20),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        TvBottomCaption(
+            titleMr = media.titleMr,
+            titleEn = media.titleEn,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+    }
+}
+
+@Composable
+private fun DayNightTvContent(media: SmartTvMedia, orbitAngle: Float) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(Color(0xFF0D1B2A), Color(0xFF1B263B), Color(0xFF0288D1), Color(0xFFFFD54F))
+                )
+            )
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val u = size.minDimension * 0.01f
+            // Stars on night side
+            val stars = listOf(
+                Offset(0.10f, 0.28f), Offset(0.22f, 0.18f), Offset(0.15f, 0.56f),
+                Offset(0.28f, 0.44f), Offset(0.08f, 0.72f), Offset(0.32f, 0.70f)
+            )
+            stars.forEachIndexed { idx, p ->
+                val pulse = 0.55f + 0.45f * sin(Math.toRadians((orbitAngle * 2f + idx * 55f).toDouble())).toFloat()
+                drawCircle(
+                    color = Color.White.copy(alpha = pulse),
+                    radius = (1.6f * u).coerceAtLeast(1.8f),
+                    center = Offset(size.width * p.x, size.height * p.y)
+                )
+            }
+            // Crescent moon on left
+            val moonC = Offset(size.width * 0.16f, size.height * 0.34f)
+            drawCircle(color = Color(0xFFFFF8E1), radius = 8f * u, center = moonC)
+            drawCircle(color = Color(0xFF122031), radius = 7f * u, center = Offset(moonC.x + 3.2f * u, moonC.y - 1.5f * u))
+
+            // Sun on right
+            val sunC = Offset(size.width * 0.85f, size.height * 0.44f)
+            drawCircle(color = Color(0xFFFFF59D).copy(alpha = 0.4f), radius = 18f * u, center = sunC)
+            drawCircle(color = Color(0xFFFFC107), radius = 12f * u, center = sunC)
+
+            // Half-lit Earth rotating in the center
+            val earthC = Offset(size.width * 0.50f, size.height * 0.46f)
+            val earthR = 23f * u
+            // Day hemisphere (right)
+            drawArc(
+                color = Color(0xFF29B6F6),
+                startAngle = -90f,
+                sweepAngle = 180f,
+                useCenter = true,
+                topLeft = Offset(earthC.x - earthR, earthC.y - earthR),
+                size = Size(earthR * 2f, earthR * 2f)
+            )
+            // Night hemisphere (left)
+            drawArc(
+                color = Color(0xFF1A237E),
+                startAngle = 90f,
+                sweepAngle = 180f,
+                useCenter = true,
+                topLeft = Offset(earthC.x - earthR, earthC.y - earthR),
+                size = Size(earthR * 2f, earthR * 2f)
+            )
+            // Axis line
+            drawLine(
+                color = Color.White.copy(alpha = 0.7f),
+                start = Offset(earthC.x - 4f * u, earthC.y - earthR - 6f * u),
+                end = Offset(earthC.x + 4f * u, earthC.y + earthR + 6f * u),
+                strokeWidth = (1.4f * u).coerceAtLeast(1.8f),
+                cap = StrokeCap.Round
+            )
+            // Rotating equator marker
+            val eqDeg = Math.toRadians(orbitAngle.toDouble())
+            val dotX = earthC.x + (earthR * 0.75f * sin(eqDeg)).toFloat()
+            val dotColor = if (dotX >= earthC.x) Color(0xFFFFEB3B) else Color(0xFF90CAF9)
+            drawCircle(color = dotColor, radius = 3.2f * u, center = Offset(dotX, earthC.y))
+        }
+
+        Surface(
+            color = Color.Black.copy(alpha = 0.48f),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 10.dp, bottom = 30.dp)
+        ) {
+            Text("🌙 रात्र (Night)", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+        }
+        Surface(
+            color = Color.White.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 10.dp, bottom = 30.dp)
+        ) {
+            Text("☀️ दिवस (Day)", color = Color(0xFFE65100), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+        }
+
         TvBottomCaption(
             titleMr = media.titleMr,
             titleEn = media.titleEn,

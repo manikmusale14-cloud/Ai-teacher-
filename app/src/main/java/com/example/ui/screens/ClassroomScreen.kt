@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,6 +59,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,7 +68,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -92,18 +96,21 @@ import com.example.data.SpeakLanguage
 import com.example.data.StudentProfile
 import com.example.data.TimetableEntity
 import com.example.ui.GuruTaiViewModel
-import com.example.ui.components.SmartTvBoard
+import com.example.ui.components.InteractiveClassroomStage
 import com.example.ui.components.StudentProfileDialog
-import com.example.ui.components.TeacherAvatar
 import com.example.ui.theme.PeacockTeal
 import com.example.ui.theme.SaffronPrimary
 import com.example.ui.theme.TurmericGold
+import kotlinx.coroutines.delay
 
 @Composable
 fun ClassroomScreen(
     viewModel: GuruTaiViewModel,
     onOpenQuiz: () -> Unit,
     onOpenNotebook: () -> Unit,
+    onOpenTextbooks: () -> Unit = {},
+    onOpenAsk: () -> Unit = {},
+    onOpenDailyTest: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues()
 ) {
     val context = LocalContext.current
@@ -122,15 +129,67 @@ fun ClassroomScreen(
     val isListening by viewModel.voiceController.isListening.collectAsStateWithLifecycle()
     val speechRate by viewModel.voiceController.speechRate.collectAsStateWithLifecycle()
     val voiceStatus by viewModel.voiceController.voiceStatusMessage.collectAsStateWithLifecycle()
+    val mouthViseme by viewModel.voiceController.mouthViseme.collectAsStateWithLifecycle()
+    val spokenCharIndex by viewModel.voiceController.spokenCharIndex.collectAsStateWithLifecycle()
+    val activeUtteranceText by viewModel.voiceController.activeUtteranceText.collectAsStateWithLifecycle()
+    val activeVoiceName by viewModel.voiceController.activeVoiceName.collectAsStateWithLifecycle()
     val sessionSeconds by viewModel.sessionSeconds.collectAsStateWithLifecycle()
     val gauriPlan by viewModel.gauriDailyPlan.collectAsStateWithLifecycle()
     val isGeneratingPlan by viewModel.isGeneratingGauriPlan.collectAsStateWithLifecycle()
     val gauriRevisionPending by viewModel.gauriRevisionPending.collectAsStateWithLifecycle()
-    val todayTimetable by viewModel.todayAsmitaTimetable.collectAsStateWithLifecycle()
+    val todayTimetable by viewModel.todayTimetable.collectAsStateWithLifecycle()
+    val currentSources by viewModel.currentSources.collectAsStateWithLifecycle()
+    val isDeepReasoned by viewModel.isCurrentDeepReasoned.collectAsStateWithLifecycle()
 
     var inputText by remember { mutableStateOf("") }
     var showVoiceControls by remember { mutableStateOf(false) }
     var showAddStudentDialog by remember { mutableStateOf(false) }
+    var revealedFullSubtitle by remember(subtitle) { mutableStateOf(false) }
+    var typedLength by remember(subtitle) { mutableIntStateOf(if (isSpeaking) 0 else subtitle.length) }
+    var showCursor by remember { mutableStateOf(true) }
+    var prevSpeaking by remember { mutableStateOf(false) }
+
+    // Reset typewriter cleanly on replay (false -> true at start of speech)
+    LaunchedEffect(isSpeaking, spokenCharIndex) {
+        if (isSpeaking && !prevSpeaking && spokenCharIndex <= 2) {
+            revealedFullSubtitle = false
+            typedLength = 0
+        }
+        prevSpeaking = isSpeaking
+    }
+
+    // Sync typewriter length directly to TTS progress when speaking the same text,
+    // or pace smoothly by speechRate if a subtitle updates while TTS is silent.
+    LaunchedEffect(subtitle, isSpeaking, spokenCharIndex, activeUtteranceText, speechRate) {
+        if (revealedFullSubtitle) {
+            typedLength = subtitle.length
+            return@LaunchedEffect
+        }
+        if (isSpeaking && activeUtteranceText.isNotEmpty()) {
+            val ratio = (spokenCharIndex.toFloat() / activeUtteranceText.length.toFloat()).coerceIn(0f, 1f)
+            val targetChars = (subtitle.length * ratio).toInt().coerceIn(0, subtitle.length)
+            if (targetChars > typedLength) {
+                typedLength = targetChars
+            }
+        } else if (typedLength < subtitle.length) {
+            val msPerChar = (38f / speechRate.coerceIn(0.65f, 1.35f)).toLong().coerceIn(18L, 65L)
+            while (typedLength < subtitle.length && !revealedFullSubtitle) {
+                typedLength += 1
+                delay(msPerChar)
+            }
+        }
+    }
+
+    LaunchedEffect(typedLength < subtitle.length, isSpeaking) {
+        if (typedLength < subtitle.length || isSpeaking) {
+            while (true) {
+                showCursor = !showCursor
+                delay(480L)
+            }
+        } else {
+            showCursor = false
+        }
+    }
 
     val startVoiceInput = {
         viewModel.onListeningStarted()
@@ -292,18 +351,33 @@ fun ClassroomScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    profiles.forEach { itemProfile ->
-                        val avatarRes = when (itemProfile.id) {
-                            StudentProfile.ASMITA.id -> R.drawable.img_asmita_avatar
-                            StudentProfile.GAURI.id -> R.drawable.img_gauri_avatar
-                            else -> null
+                    if (profiles.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            ) {
+                                Text(
+                                    text = "अजून विद्यार्थी जोडलेला नाही",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
                         }
-                        ProfileChip(
-                            profile = itemProfile,
-                            avatarRes = avatarRes,
-                            selected = profile.id == itemProfile.id,
-                            onClick = { viewModel.selectProfile(itemProfile) }
-                        )
+                    } else {
+                        profiles.forEach { itemProfile ->
+                            ProfileChip(
+                                profile = itemProfile,
+                                avatarRes = null,
+                                selected = profile.id == itemProfile.id,
+                                onClick = { viewModel.selectProfile(itemProfile) }
+                            )
+                        }
                     }
 
                     Surface(
@@ -339,63 +413,69 @@ fun ClassroomScreen(
             }
         }
 
-        // 2. Virtual Indian Classroom Stage (Background wall + Wall-mounted Smart TV + Animated GuruTai)
+        // 2. Reference-Matched Sunlit Indian Classroom Stage (GuruTai pointing left + Live Dual-Panel Smartboard right)
         item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_classroom_bg),
-                    contentDescription = "Indian classroom background",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize()
+                InteractiveClassroomStage(
+                    media = tvMedia,
+                    gesture = gesture,
+                    isSpeaking = isSpeaking,
+                    isListening = isListening,
+                    isLoadingLesson = isLoadingAi,
+                    mouthViseme = mouthViseme,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0xFFFFF8EE).copy(alpha = 0.25f),
-                                    Color(0xFFFFF8EE).copy(alpha = 0.52f)
+
+                // Topic stage step chips neatly underneath the Smartboard
+                if (tvMedia.stageSteps.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        tvMedia.stageSteps.forEachIndexed { idx, stepLabel ->
+                            Surface(
+                                color = PeacockTeal.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    PeacockTeal.copy(alpha = 0.35f),
+                                    RoundedCornerShape(50)
                                 )
-                            )
-                        )
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    SmartTvBoard(
-                        media = tvMedia,
-                        isLoadingLesson = isLoadingAi,
-                        modifier = Modifier.weight(0.64f)
-                    )
-                    TeacherAvatar(
-                        gesture = gesture,
-                        isSpeaking = isSpeaking,
-                        isListening = isListening,
-                        modifier = Modifier.weight(0.36f)
-                    )
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. $stepLabel",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = PeacockTeal,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // 3. GuruTai's Synced Speech Card + AI Visual & Voice Controls
+        // 3. Game-Style Synced Dialogue Box (Voice-synced Typewriter + Lip-Sync Status)
         item {
             Card(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
+                    .border(
+                        width = if (isSpeaking) 2.dp else 1.2.dp,
+                        color = if (isSpeaking) PeacockTeal else MaterialTheme.colorScheme.outline,
+                        shape = RoundedCornerShape(24.dp)
+                    )
+                    .testTag("game_dialogue_box")
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -405,24 +485,54 @@ fun ClassroomScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Surface(
-                                color = PeacockTeal.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(8.dp)
+                                color = if (isSpeaking) PeacockTeal else PeacockTeal.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(50)
                             ) {
-                                Text(
-                                    text = "MY AI TEACHER म्हणतात",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = PeacockTeal,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSpeaking) TurmericGold else PeacockTeal)
+                                    )
+                                    Text(
+                                        text = if (isSpeaking) "गुरुताई बोलत आहेत..." else "गुरुताई म्हणतात",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isSpeaking) Color.White else PeacockTeal,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (activeVoiceName.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = activeVoiceName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                             if (isListening || voiceStatus != null) {
                                 Text(
                                     text = voiceStatus ?: "ऐकत आहे...",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SaffronPrimary
+                                    color = SaffronPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -430,7 +540,13 @@ fun ClassroomScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = {
-                                    if (isSpeaking) viewModel.stopSpeaking() else viewModel.replayCurrentSpeech()
+                                    if (isSpeaking) {
+                                        viewModel.stopSpeaking()
+                                    } else {
+                                        revealedFullSubtitle = false
+                                        typedLength = 0
+                                        viewModel.replayCurrentSpeech()
+                                    }
                                 },
                                 modifier = Modifier.testTag("tts_replay_button")
                             ) {
@@ -453,11 +569,45 @@ fun ClassroomScreen(
                         }
                     }
 
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    // Smooth voice-synced progress indicator across the dialogue box
+                    val speechProgress = if (subtitle.isEmpty()) 0f else {
+                        (typedLength.toFloat() / subtitle.length.toFloat()).coerceIn(0f, 1f)
+                    }
+                    if (isSpeaking || typedLength < subtitle.length) {
+                        LinearProgressIndicator(
+                            progress = { speechProgress },
+                            color = PeacockTeal,
+                            trackColor = PeacockTeal.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(50))
+                        )
+                    }
+
+                    val displayedSubtitle = if (revealedFullSubtitle || typedLength >= subtitle.length) {
+                        subtitle
+                    } else {
+                        subtitle.take(typedLength) + if (showCursor) " ▍" else ""
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 96.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
+                            .clickable(enabled = typedLength < subtitle.length) {
+                                revealedFullSubtitle = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("teacher_subtitle_text")
+                    ) {
+                        Text(
+                            text = displayedSubtitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
 
                     if (followUp.isNotBlank()) {
                         Surface(
@@ -471,6 +621,72 @@ fun ClassroomScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
+                        }
+                    }
+
+                    if (isDeepReasoned || currentSources.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isDeepReasoned) {
+                                Surface(
+                                    color = PeacockTeal.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = "✨ सखोल AI विचार",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = PeacockTeal,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            currentSources.forEach { src ->
+                                AssistChip(
+                                    onClick = {
+                                        try {
+                                            context.startActivity(
+                                                android.content.Intent(
+                                                    android.content.Intent.ACTION_VIEW,
+                                                    Uri.parse(src.url)
+                                                )
+                                            )
+                                        } catch (_: Exception) {
+                                            viewModel.showError("लिंक उघडता आली नाही.")
+                                        }
+                                    },
+                                    label = { Text(src.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag("grounding_source_chip")
+                                )
+                            }
+                        }
+                    }
+
+                    // Conversational follow-up chips (Gemini-style natural turn continuation)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("अजून सोपं सांग", "उदाहरण दे", "का? कारण सांग", "इंग्रजीत अर्थ").forEach { followPrompt ->
+                            OutlinedButton(
+                                onClick = {
+                                    if (!isLoadingAi) {
+                                        viewModel.askTeacher(followPrompt, subjectLabel = "Follow-up")
+                                    }
+                                },
+                                enabled = !isLoadingAi,
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("followup_chip_${followPrompt.take(5)}")
+                            ) {
+                                Text(followPrompt, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
                         }
                     }
 
@@ -525,6 +741,34 @@ fun ClassroomScreen(
                                 labelColor = MaterialTheme.colorScheme.onSecondaryContainer
                             ),
                             modifier = Modifier.testTag("generate_tv_image_chip")
+                        )
+                        AssistChip(
+                            onClick = onOpenAsk,
+                            label = { Text("प्रश्न विचारा") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = PeacockTeal.copy(alpha = 0.14f),
+                                labelColor = PeacockTeal
+                            ),
+                            modifier = Modifier.testTag("open_ask_chip")
+                        )
+                        AssistChip(
+                            onClick = onOpenDailyTest,
+                            label = { Text("दैनिक चाचणी") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Quiz, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier.testTag("open_daily_test_chip")
+                        )
+                        AssistChip(
+                            onClick = onOpenTextbooks,
+                            label = { Text("पुस्तके") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier.testTag("open_textbooks_chip")
                         )
                         AssistChip(
                             onClick = onOpenQuiz,
@@ -619,8 +863,11 @@ fun ClassroomScreen(
                     onValueChange = { inputText = it },
                     placeholder = {
                         Text(
-                            if (!profile.isYoungKidMode) "${profile.displayNameMr}, प्रश्न विचारा किंवा उत्तर लिहा..."
-                            else "${profile.displayNameMr}, बोला किंवा प्रश्न लिहा...",
+                            when {
+                                profile.isPlaceholder -> "प्रश्न विचारा किंवा उत्तर लिहा..."
+                                !profile.isYoungKidMode -> "${profile.displayNameMr}, प्रश्न विचारा किंवा उत्तर लिहा..."
+                                else -> "${profile.displayNameMr}, बोला किंवा प्रश्न लिहा..."
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -715,8 +962,11 @@ fun ClassroomScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = if (!profile.isYoungKidMode) "आजचे स्मार्ट विषय (${profile.displayNameMr} • ${profile.gradeMr})"
-                    else "मजेदार फ्लॅशकार्ड्स (${profile.displayNameMr} • ${profile.gradeMr})",
+                    text = when {
+                        profile.isPlaceholder -> "आजचे स्मार्ट विषय"
+                        !profile.isYoungKidMode -> "आजचे स्मार्ट विषय (${profile.displayNameMr} • वय ${profile.age} • ${profile.teachingLevel.shortLabelMr})"
+                        else -> "मजेदार फ्लॅशकार्ड्स (${profile.displayNameMr} • वय ${profile.age} • ${profile.teachingLevel.shortLabelMr})"
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -742,7 +992,7 @@ fun ClassroomScreen(
         }
 
         // 7a. Today's Mon–Sun Timetable Card (for school-grade profiles)
-        if (!profile.isYoungKidMode && todayTimetable != null) {
+        if (!profile.isPlaceholder && !profile.isYoungKidMode && todayTimetable != null) {
             item {
                 AsmitaTodayPlanCard(
                     today = todayTimetable!!,
@@ -758,7 +1008,7 @@ fun ClassroomScreen(
         }
 
         // 7b. 5-min Yesterday's Revision Auto-Trigger + Daily Auto-Engine Card (for young-kid profiles)
-        if (profile.isYoungKidMode) {
+        if (!profile.isPlaceholder && profile.isYoungKidMode) {
             if (gauriRevisionPending) {
                 item {
                     GauriYesterdayRevisionCard(

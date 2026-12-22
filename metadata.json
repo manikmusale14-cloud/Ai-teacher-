@@ -1,6 +1,6 @@
 {
   "name": "MY AI TEACHER",
-  "description": "Interactive Marathi, Hindi, and English voice-enabled MY AI TEACHER classroom for Asmita and Gauri with a live Smart TV visual board, unlimited PDF & image textbook uploads, 7-subject quick slots, notebook vision checker, daily auto-lessons, and PIN-protected parent reports.",
+  "description": "Interactive Marathi, Hindi, and English voice-enabled MY AI TEACHER classroom with custom student profiles and classes, a live Smart TV visual board, unlimited PDF & image textbook uploads, 7-subject quick slots, notebook vision checker, daily auto-lessons, and PIN-protected parent reports.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

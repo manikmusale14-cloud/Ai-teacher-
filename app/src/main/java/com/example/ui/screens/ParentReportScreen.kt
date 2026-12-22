@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,11 +18,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -31,6 +37,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,17 +61,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.DailyTestAnswerRecord
 import com.example.data.GuruTaiRepository
 import com.example.data.StudentMemoryEntity
 import com.example.data.StudentProfile
+import com.example.data.TestAttemptEntity
 import com.example.data.WeeklyTestEntity
 import com.example.ui.GuruTaiViewModel
 import com.example.ui.components.StudentProfileDialog
+import com.example.ui.theme.ErrorCoral
+import com.example.ui.theme.ErrorCoralBg
 import com.example.ui.theme.PeacockTeal
 import com.example.ui.theme.PraiseGreen
+import com.example.ui.theme.PraiseGreenBg
 import com.example.ui.theme.SaffronPrimary
 import com.example.ui.theme.TurmericGold
 
@@ -73,10 +88,13 @@ fun ParentReportScreen(
 ) {
     val context = LocalContext.current
     val studentProfiles by viewModel.studentProfiles.collectAsStateWithLifecycle()
+    val selectedProfile by viewModel.selectedProfile.collectAsStateWithLifecycle()
     val allMemories by viewModel.allMemories.collectAsStateWithLifecycle()
     val allLessons by viewModel.allLessons.collectAsStateWithLifecycle()
     val allWeeklyTests by viewModel.allWeeklyTests.collectAsStateWithLifecycle()
-    val asmitaTimetable by viewModel.asmitaTimetable.collectAsStateWithLifecycle()
+    val allTestAttempts by viewModel.allTestAttempts.collectAsStateWithLifecycle()
+    val allStudiedPoints by viewModel.allStudiedPoints.collectAsStateWithLifecycle()
+    val activeTimetable by viewModel.currentTimetable.collectAsStateWithLifecycle()
     val uploadedBooks by viewModel.uploadedBooks.collectAsStateWithLifecycle()
 
     var isUnlocked by remember { mutableStateOf(false) }
@@ -85,6 +103,13 @@ fun ParentReportScreen(
     var showChangePinDialog by remember { mutableStateOf(false) }
     var showAddStudentDialog by remember { mutableStateOf(false) }
     var editingStudent by remember { mutableStateOf<StudentProfile?>(null) }
+    var historyDateFilter by remember { mutableStateOf("सर्व") }
+    var historySubjectFilter by remember { mutableStateOf("सर्व") }
+    var expandedAttemptId by remember { mutableStateOf<Long?>(null) }
+
+    val aiConnectionStatusLabel by viewModel.aiConnectionStatusLabel.collectAsStateWithLifecycle()
+    val aiTestMessage by viewModel.aiTestMessage.collectAsStateWithLifecycle()
+    val isTestingAi by viewModel.isTestingAi.collectAsStateWithLifecycle()
 
     if (!isUnlocked) {
         Box(
@@ -215,7 +240,8 @@ fun ParentReportScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("साप्ताहिक पालक अहवाल", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = studentProfiles.joinToString(", ") { "${it.displayNameMr} (${it.gradeMr})" },
+                        text = if (studentProfiles.isEmpty()) "अजून विद्यार्थी जोडलेला नाही"
+                        else studentProfiles.joinToString(", ") { "${it.displayNameMr} (${it.gradeMr})" },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -277,30 +303,161 @@ fun ParentReportScreen(
             }
         }
 
+        if (studentProfiles.isEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "सध्या कोणताही विद्यार्थी जोडलेला नाही. वरच्या '+ नवीन विद्यार्थी व वर्ग जोडा' बटणावर टॅप करून नाव व वर्ग जोडा.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(18.dp)
+                    )
+                }
+            }
+        }
+
+        val thirtyDaysAgo = System.currentTimeMillis() - (30L * 24L * 60L * 60L * 1000L)
+        val todayKey = GuruTaiRepository.currentDateKey()
+        val availableSubjects = listOf("सर्व") + allTestAttempts.map { it.subject.ifBlank { "इतर" } }.distinct().sorted()
+        val filteredAttempts = allTestAttempts.filter { att ->
+            val dateOk = when (historyDateFilter) {
+                "आज" -> att.dateKey == todayKey
+                "या महिन्यात" -> att.takenAt >= thirtyDaysAgo
+                else -> true
+            }
+            val subjectOk = historySubjectFilter == "सर्व" || att.subject.ifBlank { "इतर" } == historySubjectFilter
+            dateOk && subjectOk
+        }
+
         items(studentProfiles, key = { it.id }) { st ->
             val mem = allMemories.firstOrNull { it.studentId == st.id }
             val lessonsCount = allLessons.count { it.studentId == st.id }
             val latestTest = allWeeklyTests.firstOrNull { it.studentId == st.id }
+            val monthlyAttempts = allTestAttempts.filter { it.studentId == st.id && it.takenAt >= thirtyDaysAgo }
+            val monthlyTopics = (
+                allStudiedPoints.filter { it.studentId == st.id && it.createdAt >= thirtyDaysAgo }.map { it.topicTitle } +
+                    monthlyAttempts.map { it.topic }
+                ).filter { it.isNotBlank() }.distinct()
+            val monthlyAvg = if (monthlyAttempts.isEmpty()) null else monthlyAttempts.map { it.percentage }.average().toInt()
+            val monthlyStrengths = monthlyAttempts
+                .groupBy { it.subject.ifBlank { "इतर" } }
+                .filter { (_, list) -> list.map { it.percentage }.average() >= 75.0 }
+                .keys
+                .toList()
+            val monthlyNeedsPractice = (
+                monthlyAttempts
+                    .groupBy { it.subject.ifBlank { "इतर" } }
+                    .filter { (_, list) -> list.map { it.percentage }.average() < 60.0 }
+                    .keys.toList() +
+                    monthlyAttempts.flatMap { GuruTaiRepository.fromJsonArray(it.weakPointsJson) }
+                ).distinct().take(4)
+
             StudentSummaryCard(
                 title = "${st.avatarEmoji} ${st.displayNameMr} (${st.gradeMr} • ${st.age} वर्षे)",
                 memory = mem,
                 lessonsCount = lessonsCount,
                 latestTest = latestTest,
-                canDelete = studentProfiles.size > 1,
+                monthlyTestCount = monthlyAttempts.size,
+                monthlyAvgPct = monthlyAvg,
+                monthlyTopics = monthlyTopics,
+                monthlyStrengths = monthlyStrengths,
+                monthlyNeedsPractice = monthlyNeedsPractice,
+                canDelete = true,
                 onEdit = { editingStudent = st },
                 onDelete = { viewModel.deleteStudentProfile(st.id) }
             )
         }
 
-        // Asmita's structured weekly timetable
+        // Permanent Test History Section (Filterable by Date & Subject)
         item {
-            Text(
-                text = "अस्मिताचे साप्ताहिक वेळापत्रक (४०–५० मि/दिवस)",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "कायमचा चाचणी इतिहास (${filteredAttempts.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = PeacockTeal
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("सर्व", "आज", "या महिन्यात").forEach { df ->
+                        FilterChip(
+                            selected = historyDateFilter == df,
+                            onClick = { historyDateFilter = df },
+                            label = { Text(df) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SaffronPrimary,
+                                selectedLabelColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("history_date_$df")
+                        )
+                    }
+                }
+                if (availableSubjects.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        availableSubjects.forEach { sf ->
+                            FilterChip(
+                                selected = historySubjectFilter == sf,
+                                onClick = { historySubjectFilter = sf },
+                                label = { Text(sf) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = PeacockTeal,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        items(asmitaTimetable, key = { it.id }) { day ->
+        if (filteredAttempts.isEmpty()) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "या फिल्टरमध्ये अजून कोणतीही चाचणी नोंद नाही. दैनिक चाचणी दिल्यानंतर सर्व निकाल येथे कायमचे दिसतील.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(filteredAttempts, key = { "attempt_${it.id}" }) { attempt ->
+                val studentLabel = studentProfiles.firstOrNull { it.id == attempt.studentId }?.displayNameMr ?: "विद्यार्थी"
+                TestHistoryCard(
+                    attempt = attempt,
+                    studentName = studentLabel,
+                    expanded = expandedAttemptId == attempt.id,
+                    onToggleExpand = {
+                        expandedAttemptId = if (expandedAttemptId == attempt.id) null else attempt.id
+                    }
+                )
+            }
+        }
+
+        // Active student's structured weekly timetable
+        if (!selectedProfile.isPlaceholder && activeTimetable.isNotEmpty()) {
+            item {
+                Text(
+                    text = "साप्ताहिक वेळापत्रक (${selectedProfile.displayNameMr})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+
+            items(activeTimetable, key = { it.id }) { day ->
             Surface(
                 color = if (day.isSpecialDay) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
                 else MaterialTheme.colorScheme.surface,
@@ -329,6 +486,95 @@ fun ParentReportScreen(
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("${day.slot1Title} (${day.slot1Minutes}m)", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
                         Text("${day.slot2Title} (${day.slot2Minutes}m)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        }
+
+        // Keyless Firebase AI Logic Connection Status Card
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        color = PraiseGreen.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(22.dp)
+                    )
+                    .testTag("parent_ai_status_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudDone,
+                            contentDescription = "Firebase AI Logic status",
+                            tint = PraiseGreen,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ऑनलाइन AI स्थिती (Firebase AI Logic)",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = aiConnectionStatusLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PraiseGreen
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "आता या अ‍ॅपला कोणत्याही API Key ची गरज नाही! तुमचा भाऊ किंवा मित्र APK इन्स्टॉल करून थेट गुरुताई AI वापरू शकतात.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Button(
+                        onClick = { viewModel.testAiConnection() },
+                        enabled = !isTestingAi,
+                        colors = ButtonDefaults.buttonColors(containerColor = PeacockTeal),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("test_ai_connection_button")
+                    ) {
+                        if (isTestingAi) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Text("AI कनेक्शन तपासा", maxLines = 1)
+                        }
+                    }
+
+                    if (!aiTestMessage.isNullOrBlank()) {
+                        val isOk = aiTestMessage!!.contains("यशस्वी")
+                        Surface(
+                            color = if (isOk) PraiseGreenBg else ErrorCoralBg,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = aiTestMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isOk) PraiseGreen else ErrorCoral,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -419,6 +665,11 @@ private fun StudentSummaryCard(
     memory: StudentMemoryEntity?,
     lessonsCount: Int,
     latestTest: WeeklyTestEntity?,
+    monthlyTestCount: Int,
+    monthlyAvgPct: Int?,
+    monthlyTopics: List<String>,
+    monthlyStrengths: List<String>,
+    monthlyNeedsPractice: List<String>,
     canDelete: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -467,6 +718,44 @@ private fun StudentSummaryCard(
                 text = "शेवटची साप्ताहिक चाचणी: ${latestTest?.let { "${it.score}/${it.totalQuestions} (${it.weekLabel})" } ?: "अजून घेतली नाही"}",
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
             )
+            // Monthly Summary Block
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "मासिक सारांश (मागील ३० दिवस)",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = PeacockTeal
+                    )
+                    Text(
+                        text = "चाचण्या: $monthlyTestCount • सरासरी गुण: ${monthlyAvgPct?.let { "$it%" } ?: "—"}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    if (monthlyTopics.isNotEmpty()) {
+                        Text(
+                            text = "शिकलेले विषय: ${monthlyTopics.take(4).joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (monthlyStrengths.isNotEmpty()) {
+                        Text(
+                            text = "ताकद (≥७५%): ${monthlyStrengths.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PraiseGreen
+                        )
+                    }
+                    if (monthlyNeedsPractice.isNotEmpty()) {
+                        Text(
+                            text = "सराव आवश्यक: ${monthlyNeedsPractice.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SaffronPrimary
+                        )
+                    }
+                }
+            }
             if (badges.isNotEmpty()) {
                 Text("बॅजेस: ${badges.joinToString(" • ")}", style = MaterialTheme.typography.bodySmall, color = SaffronPrimary)
             }
@@ -474,7 +763,93 @@ private fun StudentSummaryCard(
                 Text("पूर्ण विषय: ${completed.take(3).joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = PraiseGreen)
             }
             if (weak.isNotEmpty()) {
-                Text("सराव आवश्यक: ${weak.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("लक्ष द्यायचे मुद्दे: ${weak.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TestHistoryCard(
+    attempt: TestAttemptEntity,
+    studentName: String,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit
+) {
+    val pctColor = when {
+        attempt.percentage >= 75 -> PraiseGreen
+        attempt.percentage >= 50 -> TurmericGold
+        else -> ErrorCoral
+    }
+    val breakdown = remember(attempt.breakdownJson) {
+        DailyTestAnswerRecord.fromJson(attempt.breakdownJson)
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            .clickable { onToggleExpand() }
+            .testTag("history_attempt_${attempt.id}")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "${attempt.topic} • ${attempt.subject}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "$studentName • ${attempt.dateKey} (${attempt.timeLabel}) • ${attempt.languageCode.uppercase()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(color = pctColor.copy(alpha = 0.14f), shape = RoundedCornerShape(50)) {
+                        Text(
+                            text = "${attempt.score}/${attempt.totalQuestions} (${attempt.percentage}%)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = pctColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse" else "Expand",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (expanded && breakdown.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    breakdown.forEachIndexed { idx, rec ->
+                        Surface(
+                            color = if (rec.isCorrect) PraiseGreenBg else ErrorCoralBg,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "${idx + 1}. ${rec.question}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = "निवड: ${rec.selectedOption} | योग्य: ${rec.correctOption}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (rec.isCorrect) PraiseGreen else ErrorCoral
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

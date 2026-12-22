@@ -10,21 +10,28 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.BookStorageHelper
 import com.example.data.ChatBubble
 import com.example.data.DailyLessonEntity
+import com.example.data.DailyTestAnswerRecord
+import com.example.data.DeepTeachingFallback
 import com.example.data.GauriDailyPlan
 import com.example.data.GuruTaiAiService
 import com.example.data.GuruTaiDatabase
 import com.example.data.GuruTaiRepository
+import com.example.data.LocalMarathiTeacher
 import com.example.data.NetworkHelper
 import com.example.data.NotebookCheckResult
 import com.example.data.QuizQuestion
 import com.example.data.SmartTvMedia
 import com.example.data.SmartTvVisualType
 import com.example.data.SpeakLanguage
+import com.example.data.StructuredLessonPlan
+import com.example.data.StudiedPointEntity
 import com.example.data.StudentMemoryEntity
 import com.example.data.StudentProfile
 import com.example.data.SubjectTextbookEntity
 import com.example.data.TeacherGesture
+import com.example.data.TestAttemptEntity
 import com.example.data.TimetableEntity
+import com.example.data.TopicBackgroundTheme
 import com.example.data.UploadedBookEntity
 import com.example.data.WeeklyTestEntity
 import com.example.data.toDomain
@@ -56,26 +63,30 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
 
     private val database = GuruTaiDatabase.getDatabase(application)
     private val repository = GuruTaiRepository(database.guruTaiDao())
+    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val aiService = GuruTaiAiService()
     val voiceController = VoiceController(application)
-    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _aiConnectionStatusLabel = MutableStateFlow(
+        "Firebase AI Logic चालू — कोणतीही API Key नको ✅"
+    )
+    val aiConnectionStatusLabel: StateFlow<String> = _aiConnectionStatusLabel.asStateFlow()
+
+    private val _aiTestMessage = MutableStateFlow<String?>(null)
+    val aiTestMessage: StateFlow<String?> = _aiTestMessage.asStateFlow()
+
+    private val _isTestingAi = MutableStateFlow(false)
+    val isTestingAi: StateFlow<Boolean> = _isTestingAi.asStateFlow()
 
     init {
         migrateLegacyPrefsIfNeeded(application)
     }
 
     val studentProfiles: StateFlow<List<StudentProfile>> = repository.profiles
-        .map { entities ->
-            if (entities.isEmpty()) StudentProfile.defaults
-            else entities.map { it.toDomain() }
-        }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, StudentProfile.defaults)
+        .map { entities -> entities.map { it.toDomain() } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    private val initialProfile: StudentProfile = StudentProfile.defaults.firstOrNull {
-        it.id == prefs.getString(KEY_SELECTED_PROFILE, StudentProfile.ASMITA.id)
-    } ?: StudentProfile.ASMITA
-
-    private val _selectedProfile = MutableStateFlow(initialProfile)
+    private val _selectedProfile = MutableStateFlow(StudentProfile.EMPTY)
     val selectedProfile: StateFlow<StudentProfile> = _selectedProfile.asStateFlow()
 
     private val _selectedLanguage = MutableStateFlow(SpeakLanguage.MARATHI)
@@ -85,40 +96,35 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
     val teacherGesture: StateFlow<TeacherGesture> = _teacherGesture.asStateFlow()
 
     // Per-profile isolated classroom state maps
-    private val _tvMediaMap = MutableStateFlow(
-        mapOf(
-            StudentProfile.ASMITA.id to welcomeMediaFor(StudentProfile.ASMITA),
-            StudentProfile.GAURI.id to welcomeMediaFor(StudentProfile.GAURI)
-        )
-    )
+    private val _tvMediaMap = MutableStateFlow<Map<String, SmartTvMedia>>(emptyMap())
     val tvMedia: StateFlow<SmartTvMedia> = combine(_selectedProfile, _tvMediaMap) { profile, map ->
         map[profile.id] ?: welcomeMediaFor(profile)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, welcomeMediaFor(initialProfile))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, welcomeMediaFor(StudentProfile.EMPTY))
 
-    private val _subtitleMap = MutableStateFlow(
-        mapOf(
-            StudentProfile.ASMITA.id to defaultGreetingFor(StudentProfile.ASMITA),
-            StudentProfile.GAURI.id to defaultGreetingFor(StudentProfile.GAURI)
-        )
-    )
+    private val _subtitleMap = MutableStateFlow<Map<String, String>>(emptyMap())
     val teacherSubtitle: StateFlow<String> = combine(_selectedProfile, _subtitleMap) { profile, map ->
         map[profile.id] ?: defaultGreetingFor(profile)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, defaultGreetingFor(initialProfile))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, defaultGreetingFor(StudentProfile.EMPTY))
 
-    private val _followUpMap = MutableStateFlow(
-        mapOf(
-            StudentProfile.ASMITA.id to defaultFollowUpFor(StudentProfile.ASMITA),
-            StudentProfile.GAURI.id to defaultFollowUpFor(StudentProfile.GAURI)
-        )
-    )
+    private val _followUpMap = MutableStateFlow<Map<String, String>>(emptyMap())
     val followUpQuestion: StateFlow<String> = combine(_selectedProfile, _followUpMap) { profile, map ->
         map[profile.id] ?: defaultFollowUpFor(profile)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, defaultFollowUpFor(initialProfile))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, defaultFollowUpFor(StudentProfile.EMPTY))
 
     private val _chatHistoryMap = MutableStateFlow<Map<String, List<ChatBubble>>>(emptyMap())
     val chatHistory: StateFlow<List<ChatBubble>> = combine(_selectedProfile, _chatHistoryMap) { profile, map ->
         map[profile.id].orEmpty()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _lastSourcesMap = MutableStateFlow<Map<String, List<com.example.data.GroundingSource>>>(emptyMap())
+    val currentSources: StateFlow<List<com.example.data.GroundingSource>> = combine(_selectedProfile, _lastSourcesMap) { profile, map ->
+        map[profile.id].orEmpty()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _lastDeepReasonedMap = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val isCurrentDeepReasoned: StateFlow<Boolean> = combine(_selectedProfile, _lastDeepReasonedMap) { profile, map ->
+        map[profile.id] ?: false
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _isLoadingAi = MutableStateFlow(false)
     val isLoadingAi: StateFlow<Boolean> = _isLoadingAi.asStateFlow()
@@ -135,8 +141,8 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
 
     private val _gauriRevisionDoneIds = MutableStateFlow<Set<String>>(emptySet())
     val gauriRevisionPending: StateFlow<Boolean> = combine(_selectedProfile, _gauriRevisionDoneIds) { profile, doneIds ->
-        profile.isYoungKidMode && profile.id !in doneIds
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, initialProfile.isYoungKidMode)
+        !profile.isPlaceholder && profile.isYoungKidMode && profile.id !in doneIds
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     // Per-profile isolated Notebook Vision Checker state
     private val _notebookBitmapMap = MutableStateFlow<Map<String, Bitmap?>>(emptyMap())
@@ -214,14 +220,11 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
         .flatMapLatest { repository.observeLessons(it.id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val asmitaTimetable: StateFlow<List<TimetableEntity>> = repository.observeTimetable(StudentProfile.ASMITA.id)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val currentTimetable: StateFlow<List<TimetableEntity>> = _selectedProfile
         .flatMapLatest { repository.observeTimetable(it.id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val todayAsmitaTimetable: StateFlow<TimetableEntity?> = currentTimetable
+    val todayTimetable: StateFlow<TimetableEntity?> = currentTimetable
         .map { entries ->
             val today = todayDayOfWeekMon1ToSun7()
             entries.firstOrNull { it.dayOfWeek == today } ?: entries.firstOrNull()
@@ -234,23 +237,58 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
     val allWeeklyTests: StateFlow<List<WeeklyTestEntity>> = repository.allWeeklyTests
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val asmitaTests: StateFlow<List<WeeklyTestEntity>> = repository.observeWeeklyTests(StudentProfile.ASMITA.id)
+    val allTestAttempts: StateFlow<List<TestAttemptEntity>> = repository.allTestAttempts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val gauriTests: StateFlow<List<WeeklyTestEntity>> = repository.observeWeeklyTests(StudentProfile.GAURI.id)
+    val allStudiedPoints: StateFlow<List<StudiedPointEntity>> = repository.allStudiedPoints
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val asmitaLessons: StateFlow<List<DailyLessonEntity>> = repository.observeLessons(StudentProfile.ASMITA.id)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    // --- Smart Ask-a-Question (Step-by-Step Deep Teaching Engine) ---
+    private val _askLanguage = MutableStateFlow(SpeakLanguage.MARATHI)
+    val askLanguage: StateFlow<SpeakLanguage> = _askLanguage.asStateFlow()
 
-    val gauriLessons: StateFlow<List<DailyLessonEntity>> = repository.observeLessons(StudentProfile.GAURI.id)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _activeLessonPlan = MutableStateFlow<StructuredLessonPlan?>(null)
+    val activeLessonPlan: StateFlow<StructuredLessonPlan?> = _activeLessonPlan.asStateFlow()
+
+    private val _currentPointIndex = MutableStateFlow(0)
+    val currentPointIndex: StateFlow<Int> = _currentPointIndex.asStateFlow()
+
+    private val _isLoadingLessonPlan = MutableStateFlow(false)
+    val isLoadingLessonPlan: StateFlow<Boolean> = _isLoadingLessonPlan.asStateFlow()
+
+    private val _doubtReply = MutableStateFlow<String?>(null)
+    val doubtReply: StateFlow<String?> = _doubtReply.asStateFlow()
+
+    private val _isResolvingDoubt = MutableStateFlow(false)
+    val isResolvingDoubt: StateFlow<Boolean> = _isResolvingDoubt.asStateFlow()
+
+    private val _lessonCompleted = MutableStateFlow(false)
+    val lessonCompleted: StateFlow<Boolean> = _lessonCompleted.asStateFlow()
+
+    // --- Dedicated Daily Test (10–20 MCQ) ---
+    private val _dailyTestQuestions = MutableStateFlow<List<QuizQuestion>>(emptyList())
+    val dailyTestQuestions: StateFlow<List<QuizQuestion>> = _dailyTestQuestions.asStateFlow()
+
+    private val _dailyTestTopic = MutableStateFlow("आजचा अभ्यास")
+    val dailyTestTopic: StateFlow<String> = _dailyTestTopic.asStateFlow()
+
+    private val _dailyTestSubject = MutableStateFlow("दैनिक सराव")
+    val dailyTestSubject: StateFlow<String> = _dailyTestSubject.asStateFlow()
+
+    private val _dailyTestLanguage = MutableStateFlow(SpeakLanguage.MARATHI)
+    val dailyTestLanguage: StateFlow<SpeakLanguage> = _dailyTestLanguage.asStateFlow()
+
+    private val _isLoadingDailyTest = MutableStateFlow(false)
+    val isLoadingDailyTest: StateFlow<Boolean> = _isLoadingDailyTest.asStateFlow()
+
+    private val _lastSavedAttempt = MutableStateFlow<TestAttemptEntity?>(null)
+    val lastSavedAttempt: StateFlow<TestAttemptEntity?> = _lastSavedAttempt.asStateFlow()
 
     init {
         viewModelScope.launch {
             repository.ensureSeeded()
-            // Restore saved custom profile if it exists in Room
-            val savedProfileId = prefs.getString(KEY_SELECTED_PROFILE, StudentProfile.ASMITA.id)
+            // Restore saved custom profile if it exists in Room; otherwise stay empty until user adds one
+            val savedProfileId = prefs.getString(KEY_SELECTED_PROFILE, null)
             val savedProfiles = repository.profiles.firstOrNull().orEmpty().map { it.toDomain() }
             val restored = savedProfiles.firstOrNull { it.id == savedProfileId }
                 ?: savedProfiles.firstOrNull()
@@ -265,6 +303,9 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                 if (_followUpMap.value[restored.id] == null) {
                     setFollowUp(restored.id, defaultFollowUpFor(restored))
                 }
+            } else {
+                prefs.edit().remove(KEY_SELECTED_PROFILE).apply()
+                _selectedProfile.value = StudentProfile.EMPTY
             }
             // Restore persisted today's minutes into the per-profile session timer so restarts preserve progress
             val todayKey = GuruTaiRepository.currentDateKey()
@@ -295,6 +336,7 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
             while (true) {
                 delay(1000L)
                 val active = _selectedProfile.value
+                if (active.isPlaceholder) continue
                 val current = _sessionSecondsMap.value[active.id] ?: 0
                 val next = current + 1
                 _sessionSecondsMap.value = _sessionSecondsMap.value + (active.id to next)
@@ -437,10 +479,6 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
     fun deleteStudentProfile(id: String) {
         viewModelScope.launch {
             val currentList = studentProfiles.value
-            if (currentList.size <= 1) {
-                _errorMessage.value = "किमान एक विद्यार्थी प्रोफाइल असणे आवश्यक आहे."
-                return@launch
-            }
             repository.deleteStudentProfile(id)
             _tvMediaMap.value = _tvMediaMap.value - id
             _subtitleMap.value = _subtitleMap.value - id
@@ -453,8 +491,14 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
             _gauriRevisionDoneIds.value = _gauriRevisionDoneIds.value - id
 
             if (_selectedProfile.value.id == id) {
-                val fallback = currentList.firstOrNull { it.id != id } ?: StudentProfile.ASMITA
-                selectProfile(fallback)
+                val fallback = currentList.firstOrNull { it.id != id }
+                if (fallback != null) {
+                    selectProfile(fallback)
+                } else {
+                    prefs.edit().remove(KEY_SELECTED_PROFILE).apply()
+                    _selectedProfile.value = StudentProfile.EMPTY
+                    _teacherGesture.value = TeacherGesture.SPEAKING
+                }
             }
         }
     }
@@ -545,7 +589,6 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
     fun askTeacher(prompt: String, subjectLabel: String = "Interactive Class") {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) return
-        if (!ensureOnline()) return
 
         val profileSnapshot = _selectedProfile.value
         val languageSnapshot = _selectedLanguage.value
@@ -557,20 +600,43 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             try {
-                val recent = _chatHistoryMap.value[profileSnapshot.id].orEmpty().takeLast(6).map {
-                    if (it.isStudent) "Student: ${it.text}" else "MY AI TEACHER: ${it.text}"
-                }
                 val mem = repository.observeMemory(profileSnapshot.id).firstOrNull()
-                val response = aiService.askTeacher(
-                    profile = profileSnapshot,
-                    userPrompt = cleanPrompt,
-                    memory = mem,
-                    preferredLanguage = languageSnapshot,
-                    recentHistory = recent
-                )
+                val priorBubbles = _chatHistoryMap.value[profileSnapshot.id].orEmpty()
+                val historyTurns = priorBubbles.takeLast(8).map {
+                    (if (it.isStudent) "user" else "model") to it.text
+                }
+                val prevTopic = _tvMediaMap.value[profileSnapshot.id]?.titleMr.orEmpty()
+                val prevSpeech = _subtitleMap.value[profileSnapshot.id].orEmpty()
+
+                val isOnline = NetworkHelper.isInternetAvailable(getApplication())
+                val response = if (isOnline) {
+                    try {
+                        val recent = priorBubbles.takeLast(6).map {
+                            if (it.isStudent) "Student: ${it.text}" else "MY AI TEACHER: ${it.text}"
+                        }
+                        aiService.askTeacher(
+                            profile = profileSnapshot,
+                            userPrompt = cleanPrompt,
+                            memory = mem,
+                            preferredLanguage = languageSnapshot,
+                            recentHistory = recent,
+                            historyTurns = historyTurns
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Live AI unavailable, showing smart Marathi result instead", e)
+                        LocalMarathiTeacher.buildTeacherResponse(profileSnapshot, cleanPrompt, prevTopic, prevSpeech)
+                    }
+                } else {
+                    LocalMarathiTeacher.buildTeacherResponse(profileSnapshot, cleanPrompt, prevTopic, prevSpeech)
+                }
+
                 setSubtitle(profileSnapshot.id, response.speechText)
                 setFollowUp(profileSnapshot.id, response.followUpQuestion)
                 setTvMedia(profileSnapshot.id, response.tvMedia)
+                _lastSourcesMap.value = _lastSourcesMap.value + (profileSnapshot.id to response.sources)
+                _lastDeepReasonedMap.value = _lastDeepReasonedMap.value + (profileSnapshot.id to response.isDeepReasoned)
                 if (_selectedProfile.value.id == profileSnapshot.id) {
                     _teacherGesture.value = response.gesture
                 }
@@ -581,7 +647,8 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                         isStudent = false,
                         text = response.speechText,
                         gesture = response.gesture,
-                        followUp = response.followUpQuestion
+                        followUp = response.followUpQuestion,
+                        sources = response.sources
                     )
                 )
 
@@ -593,30 +660,24 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                     descriptionMr = response.tvMedia.subtitle
                 )
 
-                val isFlashcard = response.tvMedia.visualType == SmartTvVisualType.FLASHCARD
-                repository.recordLessonAndReward(
-                    studentId = profileSnapshot.id,
-                    subject = subjectLabel,
-                    title = response.tvMedia.titleMr.ifBlank { response.tvMedia.titleEn },
-                    summaryMr = response.speechText,
-                    tvKeyword = response.tvMedia.visualKeyword,
-                    starsEarned = response.praiseStarsEarned,
-                    topicCompleted = response.topicCompleted,
-                    lastWordEn = if (isFlashcard) response.tvMedia.titleEn else "",
-                    lastWordMr = if (isFlashcard) response.tvMedia.titleMr else ""
-                )
+                if (!profileSnapshot.isPlaceholder) {
+                    val isFlashcard = response.tvMedia.visualType == SmartTvVisualType.FLASHCARD
+                    repository.recordLessonAndReward(
+                        studentId = profileSnapshot.id,
+                        subject = subjectLabel,
+                        title = response.tvMedia.titleMr.ifBlank { response.tvMedia.titleEn },
+                        summaryMr = response.speechText,
+                        tvKeyword = response.tvMedia.visualKeyword,
+                        starsEarned = response.praiseStarsEarned,
+                        topicCompleted = response.topicCompleted,
+                        lastWordEn = if (isFlashcard) response.tvMedia.titleEn else "",
+                        lastWordMr = if (isFlashcard) response.tvMedia.titleMr else ""
+                    )
+                }
 
                 voiceController.speak(response.speechText, response.language)
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "AI teacher timed out", e)
-                _teacherGesture.value = TeacherGesture.SPEAKING
-                _errorMessage.value = NetworkHelper.friendlyErrorMessage(e, languageSnapshot)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "AI teacher error", e)
-                _teacherGesture.value = TeacherGesture.SPEAKING
-                _errorMessage.value = NetworkHelper.friendlyErrorMessage(e, languageSnapshot)
             } finally {
                 _isLoadingAi.value = false
             }
@@ -681,19 +742,38 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun generateGauriTodayLesson() {
-        if (!ensureOnline(SpeakLanguage.MARATHI)) return
-        val gauriId = StudentProfile.GAURI.id
+        val active = _selectedProfile.value
+        if (active.isPlaceholder) {
+            _errorMessage.value = "कृपया आधी '+ विद्यार्थी' बटणावर टॅप करून नाव व वर्ग जोडा."
+            return
+        }
+        val activeId = active.id
         _isGeneratingGauriPlan.value = true
         _errorMessage.value = null
         viewModelScope.launch {
             try {
-                val mem = repository.observeMemory(gauriId).firstOrNull()
-                val plan = aiService.generateGauriDailyPlan(mem)
+                val mem = repository.observeMemory(activeId).firstOrNull()
+                val plan = if (NetworkHelper.isInternetAvailable(getApplication())) {
+                    try {
+                        aiService.generateGauriDailyPlan(
+                            memory = mem,
+                            studentName = active.displayNameEn,
+                            gradeLabel = active.gradeMr
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Live daily plan unavailable, using Marathi fallback plan", e)
+                        LocalMarathiTeacher.buildFallbackDailyPlan(mem)
+                    }
+                } else {
+                    LocalMarathiTeacher.buildFallbackDailyPlan(mem)
+                }
                 _gauriDailyPlan.value = plan
                 val firstWord = plan.todayWords.firstOrNull()
                 if (firstWord != null) {
                     setTvMedia(
-                        gauriId,
+                        activeId,
                         SmartTvMedia(
                             visualType = SmartTvVisualType.FLASHCARD,
                             titleEn = firstWord.englishWord,
@@ -705,17 +785,19 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                                 "आधी उजळणी: ${plan.revisionWordEn} = ${plan.revisionWordMr}",
                                 "गणित खेळ: ${plan.mathProblem}",
                                 "चांगली सवय: ${plan.goodHabitMr}"
-                            )
+                            ),
+                            backgroundTheme = TopicBackgroundTheme.FLASHCARD_PLAY,
+                            stageSteps = listOf("उजळणी", "नवीन शब्द", "गणित खेळ", "चांगली सवय")
                         )
                     )
-                    val speech = "गौरी, आधी उजळणी करूया! ${plan.revisionQuestionMr} आजचा पहिला नवीन शब्द आहे ${firstWord.englishWord}, म्हणजे ${firstWord.marathiMeaning}."
-                    setSubtitle(gauriId, speech)
-                    if (_selectedProfile.value.id == gauriId) {
+                    val speech = "${active.displayNameMr}, आधी उजळणी करूया! ${plan.revisionQuestionMr} आजचा पहिला नवीन शब्द आहे ${firstWord.englishWord}, म्हणजे ${firstWord.marathiMeaning}."
+                    setSubtitle(activeId, speech)
+                    if (_selectedProfile.value.id == activeId) {
                         _teacherGesture.value = TeacherGesture.POINTING_TV
                     }
                     repository.recordLessonAndReward(
-                        studentId = gauriId,
-                        subject = "Gauri Daily Lesson",
+                        studentId = activeId,
+                        subject = "Daily Lesson",
                         title = "नवीन शब्द: ${firstWord.englishWord}",
                         summaryMr = speech,
                         tvKeyword = firstWord.englishWord,
@@ -726,13 +808,8 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                     )
                     voiceController.speak(speech, SpeakLanguage.MARATHI)
                 }
-            } catch (e: TimeoutCancellationException) {
-                _errorMessage.value = NetworkHelper.friendlyErrorMessage(e, SpeakLanguage.MARATHI)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Gauri daily plan failed", e)
-                _errorMessage.value = NetworkHelper.friendlyErrorMessage(e, SpeakLanguage.MARATHI)
             } finally {
                 _isGeneratingGauriPlan.value = false
             }
@@ -772,15 +849,17 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                 if (_selectedProfile.value.id == profileSnapshot.id) {
                     _teacherGesture.value = TeacherGesture.PRAISING
                 }
-                repository.recordLessonAndReward(
-                    studentId = profileSnapshot.id,
-                    subject = "Notebook Check",
-                    title = result.tvSummaryTitle,
-                    summaryMr = result.overallPraiseMr,
-                    tvKeyword = "handwriting",
-                    starsEarned = result.starsEarned,
-                    topicCompleted = "वही तपासणी (${result.scoreOutOf10}/10)"
-                )
+                if (!profileSnapshot.isPlaceholder) {
+                    repository.recordLessonAndReward(
+                        studentId = profileSnapshot.id,
+                        subject = "Notebook Check",
+                        title = result.tvSummaryTitle,
+                        summaryMr = result.overallPraiseMr,
+                        tvKeyword = "handwriting",
+                        starsEarned = result.starsEarned,
+                        topicCompleted = "वही तपासणी (${result.scoreOutOf10}/10)"
+                    )
+                }
                 voiceController.speak(result.overallPraiseMr, SpeakLanguage.MARATHI)
             } catch (e: TimeoutCancellationException) {
                 _errorMessage.value = NetworkHelper.friendlyErrorMessage(e, SpeakLanguage.MARATHI)
@@ -1203,15 +1282,17 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                         followUp = response.followUpQuestion
                     )
                 )
-                repository.recordLessonAndReward(
-                    studentId = profileSnapshot.id,
-                    subject = subjectTag.ifBlank { "Uploaded Book" },
-                    title = "$title • $pageLabel",
-                    summaryMr = response.speechText,
-                    tvKeyword = title,
-                    starsEarned = response.praiseStarsEarned,
-                    topicCompleted = "$title ($pageLabel)"
-                )
+                if (!profileSnapshot.isPlaceholder) {
+                    repository.recordLessonAndReward(
+                        studentId = profileSnapshot.id,
+                        subject = subjectTag.ifBlank { "Uploaded Book" },
+                        title = "$title • $pageLabel",
+                        summaryMr = response.speechText,
+                        tvKeyword = title,
+                        starsEarned = response.praiseStarsEarned,
+                        topicCompleted = "$title ($pageLabel)"
+                    )
+                }
                 voiceController.speak(response.speechText, preferredLang)
             } catch (e: TimeoutCancellationException) {
                 _teacherGesture.value = TeacherGesture.SPEAKING
@@ -1231,7 +1312,6 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
     // --- Weekly Quiz (Strictly isolated per profile) ---
     fun loadWeeklyQuiz() {
         val profileSnapshot = _selectedProfile.value
-        if (!ensureOnline(SpeakLanguage.MARATHI)) return
         _isLoadingQuiz.value = true
         _errorMessage.value = null
         viewModelScope.launch {
@@ -1240,15 +1320,21 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                 val completed = mem?.let {
                     GuruTaiRepository.fromJsonArray(it.completedTopicsJson)
                 }.orEmpty()
-                val questions = aiService.generateWeeklyQuiz(profileSnapshot, completed)
+                val questions = if (NetworkHelper.isInternetAvailable(getApplication())) {
+                    try {
+                        aiService.generateWeeklyQuiz(profileSnapshot, completed)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Live quiz unavailable, showing Marathi fallback quiz", e)
+                        LocalMarathiTeacher.buildFallbackQuiz(profileSnapshot)
+                    }
+                } else {
+                    LocalMarathiTeacher.buildFallbackQuiz(profileSnapshot)
+                }
                 _quizQuestionsMap.value = _quizQuestionsMap.value + (profileSnapshot.id to questions)
-            } catch (e: TimeoutCancellationException) {
-                _errorMessage.value = NetworkHelper.friendlyErrorMessage(e, SpeakLanguage.MARATHI)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Quiz load failed", e)
-                _errorMessage.value = NetworkHelper.friendlyErrorMessage(e, SpeakLanguage.MARATHI)
             } finally {
                 _isLoadingQuiz.value = false
             }
@@ -1257,19 +1343,324 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
 
     fun submitQuizResult(score: Int, total: Int, weakNote: String) {
         val profileSnapshot = _selectedProfile.value
-        viewModelScope.launch {
-            repository.recordQuizResult(
-                studentId = profileSnapshot.id,
-                subject = "Weekly Quiz",
-                score = score,
-                total = total,
-                weakTopicNote = weakNote
-            )
-            _teacherGesture.value = TeacherGesture.PRAISING
-            val praise = "${profileSnapshot.displayNameMr}, तुला $total पैकी $score गुण मिळाले! शाब्बास!"
-            setSubtitle(profileSnapshot.id, praise)
-            voiceController.speak(praise, SpeakLanguage.MARATHI)
+        if (!profileSnapshot.isPlaceholder) {
+            viewModelScope.launch {
+                repository.recordQuizResult(
+                    studentId = profileSnapshot.id,
+                    subject = "Weekly Quiz",
+                    score = score,
+                    total = total,
+                    weakTopicNote = weakNote
+                )
+            }
         }
+        _teacherGesture.value = TeacherGesture.PRAISING
+        val praise = "${profileSnapshot.displayNameMr}, तुला $total पैकी $score गुण मिळाले! शाब्बास!"
+        setSubtitle(profileSnapshot.id, praise)
+        voiceController.speak(praise, SpeakLanguage.MARATHI)
+    }
+
+    // --- Smart Ask-a-Question Step-by-Step Deep Teaching ---
+    fun setAskLanguage(language: SpeakLanguage) {
+        _askLanguage.value = language
+    }
+
+    fun startStructuredLesson(topicOrQuestion: String, language: SpeakLanguage = _askLanguage.value) {
+        val clean = topicOrQuestion.trim()
+        if (clean.isEmpty()) return
+        val profileSnapshot = _selectedProfile.value
+        _askLanguage.value = language
+        _isLoadingLessonPlan.value = true
+        _doubtReply.value = null
+        _lessonCompleted.value = false
+        _currentPointIndex.value = 0
+        _errorMessage.value = null
+
+        viewModelScope.launch {
+            try {
+                val plan = if (NetworkHelper.isInternetAvailable(getApplication())) {
+                    try {
+                        aiService.generateStructuredLessonPlan(profileSnapshot, clean, language)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Live structured lesson unavailable, using rich fallback", e)
+                        DeepTeachingFallback.buildStructuredLessonPlan(clean, language, profileSnapshot.age)
+                    }
+                } else {
+                    DeepTeachingFallback.buildStructuredLessonPlan(clean, language, profileSnapshot.age)
+                }
+                _activeLessonPlan.value = plan
+                val firstPoint = plan.points.firstOrNull()
+                if (firstPoint != null) {
+                    val spoken = buildString {
+                        if (plan.overview.isNotBlank()) append(plan.overview).append(" ")
+                        append(firstPoint.heading).append(". ")
+                        firstPoint.bulletPoints.forEach { append(it).append(" ") }
+                        if (firstPoint.keynote.isNotBlank()) append(firstPoint.keynote).append(" ")
+                        append(firstPoint.notebookInstruction).append(" ")
+                        append(firstPoint.doubtPrompt)
+                    }
+                    voiceController.speak(spoken, language)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isLoadingLessonPlan.value = false
+            }
+        }
+    }
+
+    fun speakCurrentLessonPoint() {
+        val plan = _activeLessonPlan.value ?: return
+        val point = plan.points.getOrNull(_currentPointIndex.value) ?: return
+        val spoken = buildString {
+            append(point.heading).append(". ")
+            point.bulletPoints.forEach { append(it).append(" ") }
+            if (point.keynote.isNotBlank()) append(point.keynote).append(" ")
+            append(point.notebookInstruction).append(" ")
+            append(point.doubtPrompt)
+        }
+        voiceController.speak(spoken, plan.language)
+    }
+
+    fun askPointDoubt(doubtText: String) {
+        val clean = doubtText.trim()
+        val plan = _activeLessonPlan.value ?: return
+        val point = plan.points.getOrNull(_currentPointIndex.value) ?: return
+        if (clean.isEmpty()) return
+
+        _isResolvingDoubt.value = true
+        val profileSnapshot = _selectedProfile.value
+        viewModelScope.launch {
+            try {
+                val answer = if (NetworkHelper.isInternetAvailable(getApplication())) {
+                    try {
+                        aiService.answerPointDoubt(profileSnapshot, plan.topicTitle, point, clean, plan.language)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Live doubt reply unavailable, using built-in reply", e)
+                        DeepTeachingFallback.answerPointDoubt(point, clean, plan.language, profileSnapshot.age)
+                    }
+                } else {
+                    DeepTeachingFallback.answerPointDoubt(point, clean, plan.language, profileSnapshot.age)
+                }
+                _doubtReply.value = answer
+                voiceController.speak(answer, plan.language)
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isResolvingDoubt.value = false
+            }
+        }
+    }
+
+    fun confirmPointUnderstood() {
+        val plan = _activeLessonPlan.value ?: return
+        val currentIdx = _currentPointIndex.value
+        val point = plan.points.getOrNull(currentIdx) ?: return
+        val profileSnapshot = _selectedProfile.value
+
+        _doubtReply.value = null
+        viewModelScope.launch {
+            if (!profileSnapshot.isPlaceholder) {
+                repository.recordStudiedPoint(
+                    studentId = profileSnapshot.id,
+                    subject = plan.subject,
+                    topicTitle = plan.topicTitle,
+                    point = point,
+                    languageCode = plan.language.code
+                )
+            }
+        }
+
+        val nextIdx = currentIdx + 1
+        if (nextIdx < plan.points.size) {
+            _currentPointIndex.value = nextIdx
+            val nextPoint = plan.points[nextIdx]
+            val spoken = buildString {
+                val ack = when (plan.language) {
+                    SpeakLanguage.HINDI -> "बहुत अच्छे! अब अगला बिंदु सीखते हैं।"
+                    SpeakLanguage.ENGLISH -> "Great job! Let us move to the next point."
+                    SpeakLanguage.MARATHI -> "शाब्बास! आता पुढचा मुद्दा शिकूया."
+                }
+                append(ack).append(" ")
+                append(nextPoint.heading).append(". ")
+                nextPoint.bulletPoints.forEach { append(it).append(" ") }
+                if (nextPoint.keynote.isNotBlank()) append(nextPoint.keynote).append(" ")
+                append(nextPoint.notebookInstruction).append(" ")
+                append(nextPoint.doubtPrompt)
+            }
+            voiceController.speak(spoken, plan.language)
+        } else {
+            _lessonCompleted.value = true
+            viewModelScope.launch {
+                if (!profileSnapshot.isPlaceholder) {
+                    repository.recordLessonAndReward(
+                        studentId = profileSnapshot.id,
+                        subject = plan.subject,
+                        title = plan.topicTitle,
+                        summaryMr = "${plan.topicTitle} (${plan.points.size} मुद्दे पूर्ण)",
+                        tvKeyword = plan.topicTitle,
+                        starsEarned = 2,
+                        topicCompleted = plan.topicTitle
+                    )
+                }
+            }
+            val doneSpeech = when (plan.language) {
+                SpeakLanguage.HINDI -> "शाबाश! तुमने ${plan.topicTitle} के सभी बिंदु पूरे कर लिए। अब दैनिक टेस्ट देने के लिए तैयार हो!"
+                SpeakLanguage.ENGLISH -> "Well done! You completed all points of ${plan.topicTitle}. You are ready for the Daily Test!"
+                SpeakLanguage.MARATHI -> "शाब्बास! तू '${plan.topicTitle}' चे सर्व मुद्दे पूर्ण केलेस! आता दैनिक चाचणी देऊन स्वतःची चाचणी घे."
+            }
+            voiceController.speak(doneSpeech, plan.language)
+        }
+    }
+
+    fun clearLessonPlan() {
+        voiceController.stopSpeaking()
+        _activeLessonPlan.value = null
+        _currentPointIndex.value = 0
+        _doubtReply.value = null
+        _lessonCompleted.value = false
+    }
+
+    // --- Dedicated Daily Test (10–20 MCQ) ---
+    fun generateDailyTest(questionCount: Int, language: SpeakLanguage) {
+        val safeCount = questionCount.coerceIn(10, 20)
+        val profileSnapshot = _selectedProfile.value
+        _dailyTestLanguage.value = language
+        _isLoadingDailyTest.value = true
+        _lastSavedAttempt.value = null
+        _errorMessage.value = null
+
+        viewModelScope.launch {
+            try {
+                val studied = if (profileSnapshot.isPlaceholder) {
+                    emptyList()
+                } else {
+                    repository.getTodayStudiedPoints(profileSnapshot.id)
+                }
+                val latestStudied = studied.lastOrNull()
+                val topicLabel = latestStudied?.topicTitle
+                    ?: _activeLessonPlan.value?.topicTitle
+                    ?: when (language) {
+                        SpeakLanguage.HINDI -> "दैनिक अभ्यास"
+                        SpeakLanguage.ENGLISH -> "Daily Practice"
+                        SpeakLanguage.MARATHI -> "आजचा अभ्यास"
+                    }
+                val subjectLabel = latestStudied?.subject
+                    ?: _activeLessonPlan.value?.subject
+                    ?: "दैनिक सराव"
+                _dailyTestTopic.value = topicLabel
+                _dailyTestSubject.value = subjectLabel
+
+                val generated = if (NetworkHelper.isInternetAvailable(getApplication())) {
+                    try {
+                        val aiQs = aiService.generateDailyMcqTest(profileSnapshot, studied, language, safeCount)
+                        if (aiQs.size >= safeCount) aiQs.take(safeCount)
+                        else aiQs + DeepTeachingFallback.buildDailyTestQuestions(studied, language, safeCount, profileSnapshot.age)
+                            .filterNot { fb -> aiQs.any { it.questionMr.equals(fb.questionMr, ignoreCase = true) } }
+                            .take(safeCount - aiQs.size)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Live daily MCQ test unavailable, using curated bank", e)
+                        DeepTeachingFallback.buildDailyTestQuestions(studied, language, safeCount, profileSnapshot.age)
+                    }
+                } else {
+                    DeepTeachingFallback.buildDailyTestQuestions(studied, language, safeCount, profileSnapshot.age)
+                }
+                _dailyTestQuestions.value = generated
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isLoadingDailyTest.value = false
+            }
+        }
+    }
+
+    fun submitDailyTest(
+        questions: List<QuizQuestion>,
+        selectedAnswers: Map<Int, Int>,
+        language: SpeakLanguage
+    ) {
+        if (questions.isEmpty()) return
+        val profileSnapshot = _selectedProfile.value
+        val records = mutableListOf<DailyTestAnswerRecord>()
+        val weakPoints = mutableListOf<String>()
+        var score = 0
+
+        questions.forEachIndexed { idx, q ->
+            val pickedIdx = selectedAnswers[idx]
+            val pickedText = pickedIdx?.let { q.options.getOrNull(it) } ?: "—"
+            val correctText = q.options.getOrNull(q.correctIndex).orEmpty()
+            val ok = pickedIdx == q.correctIndex
+            if (ok) {
+                score++
+            } else {
+                val weakTag = q.questionEn.ifBlank { q.visualKeyword }.ifBlank { q.questionMr.take(28) }
+                weakPoints.add(weakTag)
+            }
+            records.add(
+                DailyTestAnswerRecord(
+                    question = q.questionMr,
+                    selectedOption = pickedText,
+                    correctOption = correctText,
+                    isCorrect = ok
+                )
+            )
+        }
+
+        val percentage = ((score.toFloat() / questions.size.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val previewAttempt = TestAttemptEntity(
+            studentId = profileSnapshot.id,
+            dateKey = GuruTaiRepository.currentDateKey(),
+            timeLabel = GuruTaiRepository.currentTimeLabel(),
+            subject = _dailyTestSubject.value,
+            topic = _dailyTestTopic.value,
+            totalQuestions = questions.size,
+            score = score,
+            percentage = percentage,
+            languageCode = language.code,
+            weakPointsJson = GuruTaiRepository.toJsonArray(weakPoints.distinct().take(6)),
+            breakdownJson = DailyTestAnswerRecord.toJson(records)
+        )
+        _lastSavedAttempt.value = previewAttempt
+
+        if (!profileSnapshot.isPlaceholder) {
+            viewModelScope.launch {
+                val saved = repository.recordTestAttempt(
+                    studentId = profileSnapshot.id,
+                    subject = _dailyTestSubject.value,
+                    topic = _dailyTestTopic.value,
+                    totalQuestions = questions.size,
+                    score = score,
+                    languageCode = language.code,
+                    weakPoints = weakPoints,
+                    breakdown = records
+                )
+                _lastSavedAttempt.value = saved
+                repository.recordQuizResult(
+                    studentId = profileSnapshot.id,
+                    subject = _dailyTestSubject.value,
+                    score = score,
+                    total = questions.size,
+                    weakTopicNote = weakPoints.distinct().take(3).joinToString(", ")
+                )
+            }
+        }
+
+        val feedback = when (language) {
+            SpeakLanguage.HINDI -> "शाबाश! तुम्हें ${questions.size} में से $score अंक यानी $percentage प्रतिशत मिले। परिणाम सेव हो गया है।"
+            SpeakLanguage.ENGLISH -> "Great work! You scored $score out of ${questions.size}, which is $percentage percent. Your result has been saved."
+            SpeakLanguage.MARATHI -> "शाब्बास! तुला ${questions.size} पैकी $score गुण म्हणजे $percentage टक्के मिळाले! हा निकाल पालक रिपोर्टमध्ये कायमचा जतन झाला आहे."
+        }
+        voiceController.speak(feedback, language)
+    }
+
+    fun clearLastTestAttempt() {
+        _lastSavedAttempt.value = null
     }
 
     // --- Parent PIN ---
@@ -1278,6 +1669,30 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
     fun setParentPin(newPin: String) {
         if (newPin.length == 4 && newPin.all { it.isDigit() }) {
             prefs.edit().putString(KEY_PARENT_PIN, newPin).apply()
+        }
+    }
+
+    // --- Firebase AI Logic Connection Check (No API Key Required) ---
+    fun testAiConnection() {
+        if (_isTestingAi.value) return
+        _isTestingAi.value = true
+        _aiTestMessage.value = null
+        viewModelScope.launch {
+            try {
+                val res = aiService.testAiConnection()
+                _aiTestMessage.value = res.fold(
+                    onSuccess = {
+                        _aiConnectionStatusLabel.value = "ऑनलाइन Gemini कनेक्शन यशस्वी ✅"
+                        it
+                    },
+                    onFailure = { err ->
+                        _aiConnectionStatusLabel.value = "कनेक्शन तपासणीत अडचण आली"
+                        "कनेक्शन अयशस्वी: ${err.message ?: "कृपया इंटरनेट कनेक्शन तपासा."}"
+                    }
+                )
+            } finally {
+                _isTestingAi.value = false
+            }
         }
     }
 
@@ -1300,20 +1715,41 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        private fun defaultGreetingFor(profile: StudentProfile): String = if (!profile.isYoungKidMode) {
-            "नमस्कार ${profile.displayNameMr}! MY AI TEACHER वर्गात स्वागत. आज ${profile.gradeMr} चा कोणता विषय शिकायचा? मला विचार किंवा खालील बटण दाब!"
-        } else {
-            "अरे वाह ${profile.displayNameMr}! MY AI TEACHER वर्गात स्वागत. आज ${profile.gradeMr} चे नवीन शब्द आणि मजेदार खेळ शिकूया!"
+        private fun defaultGreetingFor(profile: StudentProfile): String = when {
+            profile.isPlaceholder ->
+                "नमस्कार! MY AI TEACHER वर्गात स्वागत. वरच्या '+ विद्यार्थी' बटणावर टॅप करून मुलाचे नाव व वर्ग जोडा!"
+            !profile.isYoungKidMode ->
+                "नमस्कार ${profile.displayNameMr}! MY AI TEACHER वर्गात स्वागत. आज ${profile.gradeMr} चा कोणता विषय शिकायचा? मला विचार किंवा खालील बटण दाब!"
+            else ->
+                "अरे वाह ${profile.displayNameMr}! MY AI TEACHER वर्गात स्वागत. आज ${profile.gradeMr} चे नवीन शब्द आणि मजेदार खेळ शिकूया!"
         }
 
-        private fun defaultFollowUpFor(profile: StudentProfile): String = if (!profile.isYoungKidMode) {
-            "आज आपण सूर्यमाला शिकायची की शिवरायांची गोष्ट ऐकायची?"
-        } else {
-            "Mango म्हणजे काय? सांग बाळा!"
+        private fun defaultFollowUpFor(profile: StudentProfile): String = when {
+            profile.isPlaceholder ->
+                "विद्यार्थी जोडल्यावर अभ्यास प्रगती, तारे आणि वेळापत्रक स्वतंत्रपणे जतन होईल."
+            !profile.isYoungKidMode ->
+                "आज आपण सूर्यमाला शिकायची की शिवरायांची गोष्ट ऐकायची?"
+            else ->
+                "Mango म्हणजे काय? सांग बाळा!"
         }
 
-        private fun welcomeMediaFor(profile: StudentProfile): SmartTvMedia = if (!profile.isYoungKidMode) {
-            SmartTvMedia(
+        private fun welcomeMediaFor(profile: StudentProfile): SmartTvMedia = when {
+            profile.isPlaceholder -> SmartTvMedia(
+                visualType = SmartTvVisualType.LESSON_SUMMARY,
+                titleEn = "Welcome to MY AI TEACHER",
+                titleMr = "MY AI TEACHER वर्गात स्वागत",
+                subtitle = "वरच्या '+ विद्यार्थी' बटणावर टॅप करून मुलाचे नाव व वर्ग जोडा!",
+                visualKeyword = "classroom",
+                emojiIcon = "🎓",
+                bulletPoints = listOf(
+                    "अमर्याद विद्यार्थी व वर्ग जोडा",
+                    "PDF किंवा फोटो अपलोड करून शिका",
+                    "मराठी, हिंदी आणि इंग्रजी आवाज"
+                ),
+                backgroundTheme = TopicBackgroundTheme.CLASSROOM_WARM,
+                stageSteps = listOf("प्रश्न विचारा", "टीव्ही पहा", "मराठीत शिका", "तारे मिळवा")
+            )
+            !profile.isYoungKidMode -> SmartTvMedia(
                 visualType = SmartTvVisualType.HISTORY_SHIVAJI_FORT,
                 titleEn = "Chhatrapati Shivaji Maharaj",
                 titleMr = "स्वराज्य व रायगड किल्ला",
@@ -1324,10 +1760,11 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                     "सोम: English + गणित (५० मि)",
                     "मंगळ: विज्ञान + मराठी व्याकरण",
                     "बुध: इतिहास + हिंदी वाचन"
-                )
+                ),
+                backgroundTheme = TopicBackgroundTheme.HISTORY_FORT,
+                stageSteps = listOf("शिवनेरी", "स्वराज्य", "रायगड", "राज्याभिषेक")
             )
-        } else {
-            SmartTvMedia(
+            else -> SmartTvMedia(
                 visualType = SmartTvVisualType.FLASHCARD,
                 titleEn = "Mango",
                 titleMr = "आंबा",
@@ -1337,7 +1774,9 @@ class GuruTaiViewModel(application: Application) : AndroidViewModel(application)
                 bulletPoints = listOf(
                     "कालची उजळणी: Mango = आंबा",
                     "रंग: Yellow (पिवळा)"
-                )
+                ),
+                backgroundTheme = TopicBackgroundTheme.FLASHCARD_PLAY,
+                stageSteps = listOf("चित्र बघा", "शब्द ऐका", "बोला", "लक्षात ठेवा")
             )
         }
     }

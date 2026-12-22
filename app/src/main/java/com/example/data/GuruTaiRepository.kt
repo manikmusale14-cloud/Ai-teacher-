@@ -14,47 +14,34 @@ class GuruTaiRepository(private val dao: GuruTaiDao) {
     val allMemories: Flow<List<StudentMemoryEntity>> = dao.observeAllMemories()
     val allLessons: Flow<List<DailyLessonEntity>> = dao.observeAllLessons()
     val allWeeklyTests: Flow<List<WeeklyTestEntity>> = dao.observeAllWeeklyTests()
+    val allTestAttempts: Flow<List<TestAttemptEntity>> = dao.observeAllTestAttempts()
+    val allStudiedPoints: Flow<List<StudiedPointEntity>> = dao.observeAllStudiedPoints()
 
     fun observeMemory(studentId: String): Flow<StudentMemoryEntity?> = dao.observeMemory(studentId)
     fun observeLessons(studentId: String): Flow<List<DailyLessonEntity>> = dao.observeLessons(studentId)
     fun observeWeeklyTests(studentId: String): Flow<List<WeeklyTestEntity>> = dao.observeWeeklyTests(studentId)
+    fun observeTestAttempts(studentId: String): Flow<List<TestAttemptEntity>> = dao.observeTestAttempts(studentId)
+    fun observeStudiedPoints(studentId: String): Flow<List<StudiedPointEntity>> = dao.observeStudiedPoints(studentId)
     fun observeTimetable(studentId: String): Flow<List<TimetableEntity>> = dao.observeTimetable(studentId)
 
     suspend fun ensureSeeded() {
-        val defaultProfiles = listOf(
-            StudentProfileEntity(
-                id = StudentProfile.ASMITA.id,
-                displayNameMr = StudentProfile.ASMITA.displayNameMr,
-                displayNameEn = StudentProfile.ASMITA.displayNameEn,
-                gradeMr = StudentProfile.ASMITA.gradeMr,
-                age = StudentProfile.ASMITA.age,
-                dailyTargetMinutes = StudentProfile.ASMITA.dailyTargetMinutes,
-                avatarEmoji = StudentProfile.ASMITA.avatarEmoji,
-                isYoungKidMode = StudentProfile.ASMITA.isYoungKidMode,
-                isBuiltIn = true,
-                createdAt = 1L
-            ),
-            StudentProfileEntity(
-                id = StudentProfile.GAURI.id,
-                displayNameMr = StudentProfile.GAURI.displayNameMr,
-                displayNameEn = StudentProfile.GAURI.displayNameEn,
-                gradeMr = StudentProfile.GAURI.gradeMr,
-                age = StudentProfile.GAURI.age,
-                dailyTargetMinutes = StudentProfile.GAURI.dailyTargetMinutes,
-                avatarEmoji = StudentProfile.GAURI.avatarEmoji,
-                isYoungKidMode = StudentProfile.GAURI.isYoungKidMode,
-                isBuiltIn = true,
-                createdAt = 2L
-            )
-        )
-        dao.insertProfilesIfMissing(defaultProfiles)
+        // Remove legacy pre-seeded Asmita and Gauri profiles if present on an existing install
+        listOf("asmita", "gauri").forEach { legacyId ->
+            dao.deleteProfileById(legacyId)
+            dao.deleteMemoryByStudentId(legacyId)
+            dao.deleteLessonsByStudentId(legacyId)
+            dao.deleteWeeklyTestsByStudentId(legacyId)
+            dao.deleteTimetableByStudentId(legacyId)
+            dao.deleteTestAttemptsByStudentId(legacyId)
+            dao.deleteStudiedPointsByStudentId(legacyId)
+        }
 
         val defaultTextbooks = ClassroomSubject.entries.map { subject ->
             SubjectTextbookEntity(
                 subjectId = subject.id,
                 subjectNameEn = subject.nameEn,
                 subjectNameMr = subject.nameMr,
-                customBookName = "इयत्ता ४ थी - ${subject.nameMr}",
+                customBookName = subject.nameMr,
                 pdfUri = null,
                 pdfFileName = null,
                 chaptersJson = "[]",
@@ -64,59 +51,6 @@ class GuruTaiRepository(private val dao: GuruTaiDao) {
             )
         }
         dao.insertTextbooksIfMissing(defaultTextbooks)
-
-        val todayKey = currentDateKey()
-        val defaultMemories = listOf(
-            StudentMemoryEntity(
-                studentId = StudentProfile.ASMITA.id,
-                displayNameMr = StudentProfile.ASMITA.displayNameMr,
-                totalStars = 0,
-                badgesJson = "[]",
-                completedTopicsJson = "[]",
-                pendingTopicsJson = toJsonArray(
-                    listOf(
-                        "छत्रपती शिवाजी महाराज - रायगड किल्ला",
-                        "सूर्यमाला (Solar System)",
-                        "पाण्याचे चक्र (Water Cycle)",
-                        "अपूर्णांक व भागाकार (Fractions & Division)"
-                    )
-                ),
-                strengthsJson = toJsonArray(listOf("वाचन आवड", "जिज्ञासा")),
-                weakAreasJson = toJsonArray(listOf("इंग्रजी स्पेलिंग सराव", "हस्ताक्षर सुधारणा")),
-                todayMinutesStudied = 0,
-                lastStudyDate = todayKey,
-                lastLearnedTopic = "",
-                lastLearnedWordEn = "",
-                lastLearnedWordMr = ""
-            ),
-            StudentMemoryEntity(
-                studentId = StudentProfile.GAURI.id,
-                displayNameMr = StudentProfile.GAURI.displayNameMr,
-                totalStars = 0,
-                badgesJson = "[]",
-                completedTopicsJson = "[]",
-                pendingTopicsJson = toJsonArray(
-                    listOf(
-                        "फळे व रंग (Fruits & Colors)",
-                        "प्राणी व पक्षी (Animals & Birds)",
-                        "बेरीज व वजाबाकी (Fun Math)",
-                        "चांगल्या सवयी (Good Habits)"
-                    )
-                ),
-                strengthsJson = toJsonArray(listOf("चित्रे ओळखणे", "गोष्टी ऐकणे")),
-                weakAreasJson = toJsonArray(listOf("इंग्रजी उच्चार सराव")),
-                todayMinutesStudied = 0,
-                lastStudyDate = todayKey,
-                lastLearnedTopic = "",
-                lastLearnedWordEn = "Mango",
-                lastLearnedWordMr = "आंबा"
-            )
-        )
-        dao.insertMemoriesIfMissing(defaultMemories)
-
-        if (dao.timetableCountForStudent(StudentProfile.ASMITA.id) == 0) {
-            dao.insertTimetableEntries(defaultWeeklyTimetableFor(StudentProfile.ASMITA.id))
-        }
     }
 
     suspend fun addStudentProfile(
@@ -212,6 +146,8 @@ class GuruTaiRepository(private val dao: GuruTaiDao) {
         dao.deleteLessonsByStudentId(id)
         dao.deleteWeeklyTestsByStudentId(id)
         dao.deleteTimetableByStudentId(id)
+        dao.deleteTestAttemptsByStudentId(id)
+        dao.deleteStudiedPointsByStudentId(id)
         return true
     }
 
@@ -556,9 +492,65 @@ class GuruTaiRepository(private val dao: GuruTaiDao) {
         dao.deleteUploadedBook(bookId)
     }
 
+    suspend fun recordStudiedPoint(
+        studentId: String,
+        subject: String,
+        topicTitle: String,
+        point: LessonPoint,
+        languageCode: String
+    ): Long {
+        return dao.insertStudiedPoint(
+            StudiedPointEntity(
+                studentId = studentId,
+                dateKey = currentDateKey(),
+                subject = subject.ifBlank { "General" },
+                topicTitle = topicTitle,
+                pointHeading = point.heading,
+                pointSummary = (point.bulletPoints + point.keynote).filter { it.isNotBlank() }.joinToString(" • "),
+                notebookTask = point.notebookInstruction,
+                languageCode = languageCode
+            )
+        )
+    }
+
+    suspend fun getTodayStudiedPoints(studentId: String): List<StudiedPointEntity> =
+        dao.getStudiedPointsForDate(studentId, currentDateKey())
+
+    suspend fun recordTestAttempt(
+        studentId: String,
+        subject: String,
+        topic: String,
+        totalQuestions: Int,
+        score: Int,
+        languageCode: String,
+        weakPoints: List<String>,
+        breakdown: List<DailyTestAnswerRecord>
+    ): TestAttemptEntity {
+        val safeTotal = totalQuestions.coerceAtLeast(1)
+        val percentage = ((score.toFloat() / safeTotal.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val entity = TestAttemptEntity(
+            studentId = studentId,
+            dateKey = currentDateKey(),
+            timeLabel = currentTimeLabel(),
+            subject = subject.ifBlank { "दैनिक सराव" },
+            topic = topic.ifBlank { "आजचा अभ्यास" },
+            totalQuestions = safeTotal,
+            score = score.coerceIn(0, safeTotal),
+            percentage = percentage,
+            languageCode = languageCode,
+            weakPointsJson = toJsonArray(weakPoints.distinct().take(6)),
+            breakdownJson = DailyTestAnswerRecord.toJson(breakdown)
+        )
+        val rowId = dao.insertTestAttempt(entity)
+        return entity.copy(id = rowId)
+    }
+
     companion object {
         fun currentDateKey(): String =
             SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).format(Date())
+
+        fun currentTimeLabel(): String =
+            SimpleDateFormat("HH:mm", Locale.ENGLISH).format(Date())
 
         fun toJsonArray(items: List<String>): String {
             val arr = JSONArray()

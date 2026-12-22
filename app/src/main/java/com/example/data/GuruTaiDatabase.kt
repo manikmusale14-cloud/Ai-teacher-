@@ -125,6 +125,37 @@ data class StudentProfileEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "test_attempts")
+data class TestAttemptEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val studentId: String,
+    val dateKey: String,
+    val timeLabel: String,
+    val subject: String,
+    val topic: String,
+    val totalQuestions: Int,
+    val score: Int,
+    val percentage: Int,
+    val languageCode: String,
+    val weakPointsJson: String,
+    val breakdownJson: String,
+    val takenAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "studied_points")
+data class StudiedPointEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val studentId: String,
+    val dateKey: String,
+    val subject: String,
+    val topicTitle: String,
+    val pointHeading: String,
+    val pointSummary: String,
+    val notebookTask: String,
+    val languageCode: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 @Database(
     entities = [
         StudentProfileEntity::class,
@@ -134,9 +165,11 @@ data class StudentProfileEntity(
         DailyLessonEntity::class,
         WeeklyTestEntity::class,
         TimetableEntity::class,
-        MediaCacheEntity::class
+        MediaCacheEntity::class,
+        TestAttemptEntity::class,
+        StudiedPointEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class GuruTaiDatabase : RoomDatabase() {
@@ -194,6 +227,46 @@ abstract class GuruTaiDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `test_attempts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `studentId` TEXT NOT NULL,
+                        `dateKey` TEXT NOT NULL,
+                        `timeLabel` TEXT NOT NULL,
+                        `subject` TEXT NOT NULL,
+                        `topic` TEXT NOT NULL,
+                        `totalQuestions` INTEGER NOT NULL,
+                        `score` INTEGER NOT NULL,
+                        `percentage` INTEGER NOT NULL,
+                        `languageCode` TEXT NOT NULL,
+                        `weakPointsJson` TEXT NOT NULL,
+                        `breakdownJson` TEXT NOT NULL,
+                        `takenAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `studied_points` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `studentId` TEXT NOT NULL,
+                        `dateKey` TEXT NOT NULL,
+                        `subject` TEXT NOT NULL,
+                        `topicTitle` TEXT NOT NULL,
+                        `pointHeading` TEXT NOT NULL,
+                        `pointSummary` TEXT NOT NULL,
+                        `notebookTask` TEXT NOT NULL,
+                        `languageCode` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): GuruTaiDatabase {
             return INSTANCE ?: synchronized(this) {
                 val appContext = context.applicationContext
@@ -215,7 +288,7 @@ abstract class GuruTaiDatabase : RoomDatabase() {
                     GuruTaiDatabase::class.java,
                     "my_ai_teacher.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

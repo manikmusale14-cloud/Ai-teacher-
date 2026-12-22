@@ -123,4 +123,33 @@ interface GuruTaiDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMediaCache(cache: MediaCacheEntity)
+
+    // Test Attempts (Permanent Daily Test History)
+    @Query("SELECT * FROM test_attempts ORDER BY takenAt DESC")
+    fun observeAllTestAttempts(): Flow<List<TestAttemptEntity>>
+
+    @Query("SELECT * FROM test_attempts WHERE studentId = :studentId ORDER BY takenAt DESC")
+    fun observeTestAttempts(studentId: String): Flow<List<TestAttemptEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTestAttempt(attempt: TestAttemptEntity): Long
+
+    @Query("DELETE FROM test_attempts WHERE studentId = :studentId")
+    suspend fun deleteTestAttemptsByStudentId(studentId: String)
+
+    // Studied Points (Step-by-Step Deep Teaching Memory)
+    @Query("SELECT * FROM studied_points ORDER BY createdAt DESC")
+    fun observeAllStudiedPoints(): Flow<List<StudiedPointEntity>>
+
+    @Query("SELECT * FROM studied_points WHERE studentId = :studentId ORDER BY createdAt DESC")
+    fun observeStudiedPoints(studentId: String): Flow<List<StudiedPointEntity>>
+
+    @Query("SELECT * FROM studied_points WHERE studentId = :studentId AND dateKey = :dateKey ORDER BY createdAt ASC")
+    suspend fun getStudiedPointsForDate(studentId: String, dateKey: String): List<StudiedPointEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStudiedPoint(point: StudiedPointEntity): Long
+
+    @Query("DELETE FROM studied_points WHERE studentId = :studentId")
+    suspend fun deleteStudiedPointsByStudentId(studentId: String)
 }
