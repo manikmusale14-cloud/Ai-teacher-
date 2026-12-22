@@ -110,13 +110,41 @@ jobs:
 
           echo "Debug keystore is ready."
 
-      - name: Verify Firebase configuration
+      - name: Configure and verify Firebase config
+        id: firebase_cfg
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ ! -s "app/google-services.json" ]; then
-            echo "::error::app/google-services.json is missing or empty. Please push all latest project files from AI Studio to GitHub before building."
+          if [ -s "app/google-services.json" ]; then
+            echo "created_temp=false" >> "$GITHUB_OUTPUT"
+            echo "Firebase config (app/google-services.json) found in repository."
+            exit 0
+          fi
+
+          if [ -z "${GOOGLE_SERVICES_JSON:-}" ]; then
+            echo "::error::app/google-services.json is missing. Add the GOOGLE_SERVICES_JSON secret in GitHub (Settings -> Secrets and variables -> Actions) OR upload app/google-services.json into the app/ folder in your GitHub repo."
             exit 1
           fi
-          echo "Firebase config (app/google-services.json) found."
+
+          FIRST_CHAR="$(printf '%s' "$GOOGLE_SERVICES_JSON" | sed -E 's/^[[:space:]]+//' | cut -c1)"
+          if [ "$FIRST_CHAR" = "{" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          else
+            printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '[:space:]' | base64 -d > app/google-services.json
+          fi
+
+          if [ ! -s "app/google-services.json" ]; then
+            echo "::error::GOOGLE_SERVICES_JSON secret produced an empty app/google-services.json file."
+            exit 1
+          fi
+
+          python3 -c "import json; d = json.load(open('app/google-services.json')); assert 'project_info' in d and 'client' in d" || {
+            echo "::error::GOOGLE_SERVICES_JSON secret is not valid google-services.json."
+            exit 1
+          }
+
+          echo "created_temp=true" >> "$GITHUB_OUTPUT"
+          echo "Restored temporary app/google-services.json from GitHub secret for this build runner only."
 
       - name: Accept Android SDK licenses
         run: |
@@ -126,6 +154,10 @@ jobs:
 
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Remove temporary Firebase config
+        if: always() && steps.firebase_cfg.outputs.created_temp == 'true'
+        run: rm -f app/google-services.json
 
       - name: Verify debug APK
         id: verify_apk
